@@ -1,7 +1,19 @@
 # Tested kernels
 
-One row per kernel and test. "Attached" counts the probed functions that attached.
+One row per kernel and test. "Attached" counts the probed functions that attached. Each test ran in a
+throwaway KVM guest with the modules built from the matching kernel tag on git.kernel.org.
 
 | Date | Kernel | Distribution | Attached | Test | Result |
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-07 | 6.12.111+deb13-amd64 | Debian 13 | 7 of 7 | `scripts/smoke.sh` with `livepatch-sample` | enable: start to complete 1.06 s; disable: 1.92 s; sysfs agrees |
+| 2026-11-28 | 5.15.0-203-generic | Ubuntu 22.04 | 9 of 9 | `scripts/smoke.sh` with `livepatch-sample` | enable: start to complete 1.37 s; disable: 1.39 s; sysfs agrees |
+| 2026-11-28 | 5.15.0-203-generic | Ubuntu 22.04 | 9 of 9 | `scripts/smoke-blocked.sh` with the selftest callback modules | held 7.0 s by kworker/3:1+events (wchan msleep); 8 completion attempts; released and completed |
+| 2026-11-28 | 6.8.0-147-generic | Ubuntu 24.04 | 9 of 9 | `scripts/smoke.sh` with `livepatch-sample` | enable: start to complete 261.6 ms; disable: 284.1 ms; sysfs agrees |
+| 2026-11-28 | 6.8.0-147-generic | Ubuntu 24.04 | 9 of 9 | `scripts/smoke-blocked.sh` with the selftest callback modules | held 6.8 s by kworker/0:0+events (wchan msleep); 7 completion attempts; released and completed |
+| 2026-11-28 | 6.12.118+deb13-amd64 | Debian 13 | 9 of 9 | `scripts/smoke.sh` with `livepatch-sample` | enable: start to complete 1.85 s; disable: 251.6 ms; sysfs agrees |
+| 2026-11-28 | 6.12.118+deb13-amd64 | Debian 13 | 9 of 9 | `scripts/smoke-blocked.sh` with the selftest callback modules | held 7.0 s by kworker/0:3+events (wchan msleep); 7 completion attempts; released and completed |
+| 2026-11-28 | 7.0.0-43-generic | Ubuntu 26.04 | 9 of 9 | `scripts/smoke.sh` with `livepatch-sample` | enable: start to complete 900.9 ms; disable: 1.3 ms; sysfs agrees |
+| 2026-11-28 | 7.0.0-43-generic | Ubuntu 26.04 | 9 of 9 | `scripts/smoke-blocked.sh` with the selftest callback modules | held 6.6 s by kworker/1:2+events (wchan msleep); 7 completion attempts; released and completed |
+
+Oracle Ksplice does not use the kernel's livepatch interface: on Oracle Linux 9.8 with Ksplice updates applied,
+`/sys/kernel/livepatch` stays empty, so klp-watch does not see Ksplice updates.
