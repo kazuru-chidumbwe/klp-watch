@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BPF_LINKER_VERSION: 0.13.0
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # rustfmt.toml uses options that only nightly rustfmt applies.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+      - run: cargo +nightly fmt --all -- --check
+
+  test:
+    # The output, clock, sysfs and blocking-task logic, on stable, without eBPF.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p klp-watch-core -p klp-watch-common
+
+  build:
+    # Building the user-space crate builds the eBPF object, which needs nightly with rust-src
+    # and bpf-linker, so clippy runs here too.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # The prebuilt release binary: `cargo install bpf-linker` needs a matching LLVM with llvm-config.
+      - name: Install bpf-linker ${{ env.BPF_LINKER_VERSION }}
+        run: |
+          curl -sSfL "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
+            | tar --zstd -x -C "$RUNNER_TEMP"
+          install -m 0755 "$(find "$RUNNER_TEMP" -type f -name bpf-linker | head -1)" "$HOME/.cargo/bin/bpf-linker"
+          bpf-linker --version
+      - run: cargo clippy --workspace --exclude klp-watch-ebpf --all-targets -- -D warnings
+      - run: cargo build --release
+      - run: ./target/release/klp-watch --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: klp-watch-x86_64-linux
+          path: target/release/klp-watch
+
+# The kernel smoke tests (scripts/smoke.sh, scripts/smoke-blocked.sh) load modules and need root,
+# so they run on a test VM, not on GitHub's runners.
