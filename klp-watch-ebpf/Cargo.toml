@@ -2,6 +2,9 @@
 name = "klp-watch-ebpf"
 version = "0.1.0"
 edition.workspace = true
+repository.workspace = true
+# The eBPF object is dual licensed so the kernel accepts it as GPL compatible ("Dual MIT/GPL").
+license = "MIT OR GPL-2.0"
 
 [dependencies]
 klp-watch-common = { path = "../klp-watch-common" }
