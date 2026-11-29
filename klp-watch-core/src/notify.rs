@@ -102,11 +102,14 @@ impl Alert {
 
     /// One line for chat and mail subjects: "[CRITICAL] host: message".
     pub fn headline(&self, host: &str) -> String {
-        let tag = match self.state {
-            AlertState::Resolved => "RESOLVED".to_string(),
-            _ => self.severity.label().to_string(),
+        let (tag, message) = match self.state {
+            AlertState::Resolved => (
+                "RESOLVED".to_string(),
+                self.message.strip_prefix("resolved: ").unwrap_or(&self.message),
+            ),
+            _ => (self.severity.label().to_string(), self.message.as_str()),
         };
-        format!("[{tag}] {host}: {}", self.message)
+        format!("[{tag}] {host}: {message}")
     }
 }
 
@@ -161,6 +164,11 @@ impl Notifier {
 
     /// Decide whether to send `a` at time `now` (seconds).
     pub fn decide(&mut self, a: &Alert, now: u64) -> Option<Send> {
+        // Every patch passes through a transition, usually in seconds: that is normal operation, not news.
+        // A transition that does not finish becomes transition-stalled, which is sent.
+        if a.code == "in-transition" {
+            return None;
+        }
         let key = a.key();
         let wanted = match a.state {
             AlertState::Resolved => self.sent_firing.remove(&key).is_some(),
@@ -312,6 +320,22 @@ mod tests {
         let crit_res = alert(Severity::Critical, "transition-stalled", Some("p"), AlertState::Resolved);
         assert!(n.decide(&crit_res, 13).is_some(), "resolution of a sent firing");
         assert!(n.decide(&crit_res, 14).is_none(), "only once");
+    }
+
+    #[test]
+    fn transitions_in_progress_are_not_sent() {
+        let mut n = Notifier::new(Policy::default());
+        let a = alert(Severity::Warning, "in-transition", Some("p"), AlertState::Firing);
+        assert!(n.decide(&a, 1).is_none());
+        let r = alert(Severity::Warning, "in-transition", Some("p"), AlertState::Resolved);
+        assert!(n.decide(&r, 2).is_none());
+    }
+
+    #[test]
+    fn resolved_headline_says_it_once() {
+        let mut a = alert(Severity::Warning, "module-without-patch", Some("p"), AlertState::Resolved);
+        a.message = "resolved: module p is loaded".into();
+        assert_eq!(a.headline("h"), "[RESOLVED] h: module p is loaded");
     }
 
     #[test]

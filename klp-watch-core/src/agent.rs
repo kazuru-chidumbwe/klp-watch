@@ -46,6 +46,8 @@ pub fn alert_priority(severity: Severity, state: AlertState) -> u8 {
 /// The journald priority of any record the agent prints.
 pub fn record_priority(r: &Record) -> u8 {
     match r {
+        // A transition in progress is normal operation; only a stalled one is a warning or worse.
+        Record::Alert { code, .. } if code == "in-transition" => prio::NOTICE,
         Record::Alert {
             severity, state, ..
         } => alert_priority(*severity, *state),
@@ -351,6 +353,15 @@ mod tests {
             alert_priority(Severity::Unknown, AlertState::Firing),
             prio::ERR
         );
+        let in_transition = Record::Alert {
+            wall_ns: 1,
+            severity: Severity::Warning,
+            code: "in-transition".into(),
+            patch: None,
+            message: String::new(),
+            state: AlertState::Firing,
+        };
+        assert_eq!(record_priority(&in_transition), prio::NOTICE);
     }
 
     #[test]
