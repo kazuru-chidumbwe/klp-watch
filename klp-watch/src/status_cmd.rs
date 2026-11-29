@@ -46,7 +46,9 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
                 ))
             }
             "--stall-after" => {
-                let v = it.next().ok_or_else(|| anyhow!("--stall-after needs a value"))?;
+                let v = it
+                    .next()
+                    .ok_or_else(|| anyhow!("--stall-after needs a value"))?;
                 stall_after = v
                     .parse()
                     .with_context(|| format!("--stall-after: not a number: {v}"))?;

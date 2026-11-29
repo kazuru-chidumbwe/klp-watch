@@ -5,11 +5,7 @@
 //! The result has a severity with the exit codes monitoring checks use (0 OK, 1 WARNING, 2 CRITICAL,
 //! 3 UNKNOWN), a list of findings, and the state of every patch.
 
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::Path,
-};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use serde::Serialize;
 
@@ -223,7 +219,11 @@ pub fn evaluate(i: Inputs) -> Report {
     };
     for p in &patches {
         if p.transition == Some(true) {
-            let target = if p.enabled == Some(false) { "unpatching" } else { "patching" };
+            let target = if p.enabled == Some(false) {
+                "unpatching"
+            } else {
+                "patching"
+            };
             match i.transition_since.get(&p.name) {
                 Some(&since) if i.now.saturating_sub(since) >= i.stall_after => findings.push(Finding {
                     severity: Severity::Critical,
@@ -272,7 +272,11 @@ pub fn evaluate(i: Inputs) -> Report {
             });
         }
     }
-    let status = findings.iter().map(|f| f.severity).max().unwrap_or(Severity::Ok);
+    let status = findings
+        .iter()
+        .map(|f| f.severity)
+        .max()
+        .unwrap_or(Severity::Ok);
     Report {
         schema: 1,
         status,
@@ -287,8 +291,16 @@ pub fn evaluate(i: Inputs) -> Report {
 
 impl Report {
     fn counts(&self) -> (usize, usize, usize) {
-        let enabled = self.patches.iter().filter(|p| p.enabled == Some(true)).count();
-        let transition = self.patches.iter().filter(|p| p.transition == Some(true)).count();
+        let enabled = self
+            .patches
+            .iter()
+            .filter(|p| p.enabled == Some(true))
+            .count();
+        let transition = self
+            .patches
+            .iter()
+            .filter(|p| p.transition == Some(true))
+            .count();
         let orphans = self
             .findings
             .iter()
@@ -322,7 +334,11 @@ impl Report {
 
     /// A short report for a person at a terminal.
     pub fn text(&self) -> String {
-        let mut s = format!("{}  kernel {}\n", self.nagios_line().split(" | ").next().unwrap_or(""), self.kernel);
+        let mut s = format!(
+            "{}  kernel {}\n",
+            self.nagios_line().split(" | ").next().unwrap_or(""),
+            self.kernel
+        );
         if !self.livepatch_sysfs {
             s.push_str("  /sys/kernel/livepatch is absent (no live patch support, or none loaded since boot)\n");
         }
@@ -376,7 +392,12 @@ mod tests {
         for line in capture.lines() {
             let mut parts = line.splitn(3, ' ');
             let (kind, _mode, rest) = (parts.next(), parts.next(), parts.next().unwrap_or(""));
-            let rel = |p: &str| root.join(p.trim_start_matches("/sys/kernel/livepatch/").trim_start_matches('/'));
+            let rel = |p: &str| {
+                root.join(
+                    p.trim_start_matches("/sys/kernel/livepatch/")
+                        .trim_start_matches('/'),
+                )
+            };
             match kind {
                 Some("D") => fs::create_dir_all(rel(rest)).unwrap(),
                 Some("F") => {
@@ -421,10 +442,16 @@ mod tests {
 
     #[test]
     fn absent_sysfs_is_ok() {
-        let r = evaluate(inputs(read_patches(Path::new("/nonexistent/livepatch")), vec![]));
+        let r = evaluate(inputs(
+            read_patches(Path::new("/nonexistent/livepatch")),
+            vec![],
+        ));
         assert_eq!(r.status, Severity::Ok);
         assert!(!r.livepatch_sysfs);
-        assert!(r.nagios_line().starts_with("LIVEPATCH OK - no live patches loaded"));
+        assert!(
+            r.nagios_line()
+                .starts_with("LIVEPATCH OK - no live patches loaded")
+        );
     }
 
     #[test]
@@ -432,13 +459,23 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         from_capture(d.path(), TRIXIE_B);
         let patches = read_patches(d.path()).unwrap().unwrap();
-        let demo = patches.iter().find(|p| p.name == "test_klp_callbacks_demo").unwrap();
+        let demo = patches
+            .iter()
+            .find(|p| p.name == "test_klp_callbacks_demo")
+            .unwrap();
         assert_eq!(demo.transition, Some(true));
         assert_eq!(demo.replace, Some(false));
         assert_eq!(demo.stack_order, None);
-        let busy = demo.objects.iter().find(|o| o.name == "test_klp_callbacks_busy").unwrap();
+        let busy = demo
+            .objects
+            .iter()
+            .find(|o| o.name == "test_klp_callbacks_busy")
+            .unwrap();
         assert_eq!((busy.patched, busy.functions), (Some(true), 1));
-        let mods = vec!["livepatch_sample".to_string(), "test_klp_callbacks_demo".to_string()];
+        let mods = vec![
+            "livepatch_sample".to_string(),
+            "test_klp_callbacks_demo".to_string(),
+        ];
         let r = evaluate(inputs(Ok(Some(patches)), mods));
         assert_eq!(r.status, Severity::Warning);
         assert_eq!(r.findings.len(), 1);
@@ -454,7 +491,11 @@ mod tests {
         assert_eq!(first.get("test_klp_callbacks_demo"), Some(&100));
         assert!(!first.contains_key("livepatch_sample"));
         let later = transition_since(&first, &patches, 900);
-        assert_eq!(later.get("test_klp_callbacks_demo"), Some(&100), "the first sighting is kept");
+        assert_eq!(
+            later.get("test_klp_callbacks_demo"),
+            Some(&100),
+            "the first sighting is kept"
+        );
         let mut i = inputs(Ok(Some(patches)), vec![]);
         i.transition_since = later;
         i.now = 900;
