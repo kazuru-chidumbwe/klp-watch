@@ -1,10 +1,5 @@
 # klp-watch
 
-> **Branch `v0.2-agent`: work in progress for v0.2.** The latest release is
-> [v0.1.0](https://github.com/kazuru-chidumbwe/klp-watch/releases/tag/v0.1.0) on `main`. This branch adds
-> `klp-watch status`, `klp-watch agent`, alerts, notifications, Prometheus rules and systemd units, all described
-> below and tested on Linux 5.15, 6.8, 6.12 and 7.0 (see [`docs/results.md`](docs/results.md)).
-
 klp-watch watches Linux kernel live patches. It tells you which patches are loaded and enabled, whether a patch
 finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is
 forced, stalls, or is disabled while its module stays loaded. It only observes; it never changes a patch.

@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.2.0 (2026-11-30)
+
+- `klp-watch status`: a one-shot report from sysfs, `/sys/module` and the kernel taint, with no root and no eBPF.
+  Exit codes 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN; text, `--json` (`"schema": 1`) or `--nagios` output;
+  `--textfile` writes Prometheus metrics atomically. Findings: a transition in progress, a transition past
+  `--stall-after` (default 600 s, clock kept in `/run/klp-watch/status-state.json`), a disabled patch, a live patch
+  module left loaded without its patch, unreadable state. Attributes a kernel does not have are absent, never 0.
+- `klp-watch agent`: an always-on service. eBPF tracing with a sysfs fallback (`--no-ebpf`, or automatic with an
+  `ebpf-unavailable` alert), a status round every `--status-every` seconds, alerts raised once per change
+  (`"event":"alert"`, state firing, resolved or event), a journald priority on every line, `--json-log` for Wazuh and
+  similar tools, `--textfile` metrics including agent counters. Alerts: transition stalled, enable failed, transition
+  forced, module left without its patch, transition in progress (notice only), eBPF unavailable.
+- Notifications from the agent: `--webhook-file` (generic JSON, Slack, Microsoft Teams; URLs never on a command line
+  or in logs), `--mail-to` through `sendmail -t`, minimum severity, cooldown and an hourly cap. Normal transitions
+  are not notified.
+- Every finding and alert carries a short "what to do" hint (text, JSON `hint`, alerts, chat and mail).
+- `klp_watch_kernel_info{release}` and the other `klp_watch_*` series for Prometheus.
+- `contrib/`: Prometheus alert rules with promtool unit tests, a Grafana dashboard, Wazuh rules for the JSON log,
+  systemd units for the status timer and the agent, and a drop-in for notifications.
+- Acceptance scripts for test VMs: `scripts/check-status.sh`, `check-agent.sh`, `check-notify.sh`, `check-noebpf.sh`,
+  `check-wazuh.py`, `check-grafana.py`, and `scripts/klpw_fail.c`, a live patch that fails to enable.
+- Tested on Ubuntu 22.04 (5.15), Ubuntu 24.04 (6.8), Debian 13 (6.12) and Ubuntu 26.04 (7.0); see `docs/results.md`.
+
 ## 0.1.0 (2026-11-28)
 
 - Every output line is serialized with serde_json; record types: `start`, `probe`, `klp`,

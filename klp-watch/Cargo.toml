@@ -1,6 +1,6 @@
 [package]
 name = "klp-watch"
-version = "0.2.0-dev"
+version = "0.2.0"
 edition.workspace = true
 repository.workspace = true
 
