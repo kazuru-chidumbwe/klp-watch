@@ -72,6 +72,7 @@ pub struct Alert {
     pub message: String,
     pub state: AlertState,
     pub wall_ns: u64,
+    pub hint: Option<String>,
 }
 
 impl Alert {
@@ -84,6 +85,7 @@ impl Alert {
                 patch,
                 message,
                 state,
+                hint,
             } => Some(Self {
                 severity: *severity,
                 code: code.clone(),
@@ -91,6 +93,7 @@ impl Alert {
                 message: message.clone(),
                 state: *state,
                 wall_ns: *wall_ns,
+                hint: hint.clone(),
             }),
             _ => None,
         }
@@ -227,7 +230,11 @@ fn note(s: &Send) -> String {
 /// The JSON body for a webhook target.
 pub fn webhook_body(t: &Target, s: &Send, host: &str) -> String {
     let a = &s.alert;
-    let text = format!("{}{}", a.headline(host), note(s));
+    let advice = match (&a.state, &a.hint) {
+        (AlertState::Resolved, _) | (_, None) => String::new(),
+        (_, Some(h)) => format!("\nWhat to do: {h}"),
+    };
+    let text = format!("{}{}{advice}", a.headline(host), note(s));
     let v = match t {
         Target::Generic(_) => json!({
             "source": "klp-watch",
@@ -239,6 +246,7 @@ pub fn webhook_body(t: &Target, s: &Send, host: &str) -> String {
             "message": a.message,
             "wall_ns": a.wall_ns,
             "suppressed_before": s.suppressed_before,
+            "hint": a.hint,
         }),
         Target::Slack(_) => json!({ "text": text }),
         Target::Teams(_) => json!({
@@ -266,10 +274,15 @@ pub fn mail_message(to: &[String], s: &Send, host: &str) -> String {
         .take(200)
         .collect();
     format!(
-        "To: {}\nSubject: {subject}\nContent-Type: text/plain; charset=utf-8\n\n{}{}\n\nhost: {host}\ncode: {}\npatch: {}\nseverity: {}\nstate: {:?}\n\n-- \nklp-watch agent\n",
+        "To: {}\nSubject: {subject}\nContent-Type: text/plain; charset=utf-8\n\n{}{}\n{}\nhost: {host}\ncode: {}\npatch: {}\nseverity: {}\nstate: {:?}\n\n-- \nklp-watch agent\n",
         to.join(", "),
         a.message,
         note(s),
+        a.hint
+            .as_deref()
+            .filter(|_| a.state != AlertState::Resolved)
+            .map(|h| format!("\nWhat to do: {h}\n"))
+            .unwrap_or_default(),
         a.code,
         a.patch.as_deref().unwrap_or("-"),
         a.severity.label(),
@@ -289,6 +302,7 @@ mod tests {
             message: format!("{code} message"),
             state,
             wall_ns: 1,
+            hint: Some("look at the stacks".into()),
         }
     }
 
@@ -419,17 +433,22 @@ mod tests {
         assert_eq!(g["host"], "h1");
         let sl: serde_json::Value =
             serde_json::from_str(&webhook_body(&Target::Slack("u".into()), &s, "h1")).unwrap();
-        assert_eq!(sl["text"], "[CRITICAL] h1: enable-failed message");
+        assert_eq!(
+            sl["text"],
+            "[CRITICAL] h1: enable-failed message\nWhat to do: look at the stacks"
+        );
         let tm: serde_json::Value =
             serde_json::from_str(&webhook_body(&Target::Teams("u".into()), &s, "h1")).unwrap();
         assert_eq!(
             tm["attachments"][0]["content"]["body"][0]["text"],
-            "[CRITICAL] h1: enable-failed message"
+            "[CRITICAL] h1: enable-failed message\nWhat to do: look at the stacks"
         );
+        assert_eq!(g["hint"], "look at the stacks");
         let m = mail_message(&["ops@example.invalid".into()], &s, "h1");
         assert!(m.starts_with(
             "To: ops@example.invalid\nSubject: [klp-watch] [CRITICAL] h1: enable-failed message\n"
         ));
+        assert!(m.contains("\nWhat to do: look at the stacks\n"));
         let r = Send {
             alert: alert(
                 Severity::Critical,
@@ -442,6 +461,7 @@ mod tests {
         let sl: serde_json::Value =
             serde_json::from_str(&webhook_body(&Target::Slack("u".into()), &r, "h1")).unwrap();
         assert!(sl["text"].as_str().unwrap().starts_with("[RESOLVED] h1:"));
+        assert!(!sl["text"].as_str().unwrap().contains("What to do"), "no advice on a resolution");
         assert!(
             sl["text"]
                 .as_str()

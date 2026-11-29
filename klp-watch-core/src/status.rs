@@ -66,6 +66,39 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
     pub message: String,
+    /// What an operator can do about it, in one or two sentences.
+    pub hint: &'static str,
+}
+
+/// The advice for a finding or alert code. Conservative on purpose: it points at evidence to gather and mentions
+/// forcing a transition only as a last resort.
+pub fn hint(code: &str) -> &'static str {
+    match code {
+        "in-transition" => {
+            "Usually finishes in seconds. If it does not, run `klp-watch --stacks` to see which tasks hold it up."
+        }
+        "transition-stalled" => {
+            "Run `klp-watch --stacks` to see which tasks hold it up and where they sleep; the kernel keeps retrying. \
+             Forcing the transition skips the consistency check and is a last resort."
+        }
+        "disabled" => "The patch is loaded but not active: enable it again or unload it.",
+        "module-without-patch" => {
+            "If a newer cumulative patch replaced it, unload it with rmmod; otherwise find out why it was \
+             disabled, because its fixes are not in effect."
+        }
+        "unreadable" => "Check that this user can read /sys/kernel/livepatch.",
+        "enable-failed" => {
+            "Check the kernel log (dmesg) for the patch name and the reason; the fixes it carries are not applied."
+        }
+        "transition-forced" => {
+            "Confirm that the force was intended. A forced patch's module cannot be unloaded until the next reboot."
+        }
+        "ebpf-unavailable" => {
+            "Run as root on a kernel with BTF where kprobes are allowed (kernel lockdown in confidentiality mode \
+             blocks them); status alerts still work."
+        }
+        _ => "",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -215,6 +248,7 @@ pub fn evaluate(i: Inputs) -> Report {
             findings.push(Finding {
                 severity: Severity::Unknown,
                 code: "unreadable",
+                hint: hint("unreadable"),
                 patch: None,
                 message: format!("cannot read live patch state: {e}"),
             });
@@ -232,6 +266,7 @@ pub fn evaluate(i: Inputs) -> Report {
                 Some(&since) if i.now.saturating_sub(since) >= i.stall_after => findings.push(Finding {
                     severity: Severity::Critical,
                     code: "transition-stalled",
+                    hint: hint("transition-stalled"),
                     patch: Some(p.name.clone()),
                     message: format!(
                         "{} has been {target} for {} s (limit {} s); some tasks have not switched",
@@ -243,12 +278,14 @@ pub fn evaluate(i: Inputs) -> Report {
                 Some(&since) => findings.push(Finding {
                     severity: Severity::Warning,
                     code: "in-transition",
+                    hint: hint("in-transition"),
                     patch: Some(p.name.clone()),
                     message: format!("{} is {target}, for {} s so far", p.name, i.now.saturating_sub(since)),
                 }),
                 None => findings.push(Finding {
                     severity: Severity::Warning,
                     code: "in-transition",
+                    hint: hint("in-transition"),
                     patch: Some(p.name.clone()),
                     message: format!("{} is {target}", p.name),
                 }),
@@ -257,6 +294,7 @@ pub fn evaluate(i: Inputs) -> Report {
             findings.push(Finding {
                 severity: Severity::Warning,
                 code: "disabled",
+                hint: hint("disabled"),
                 patch: Some(p.name.clone()),
                 message: format!("{} is loaded but disabled", p.name),
             });
@@ -269,6 +307,7 @@ pub fn evaluate(i: Inputs) -> Report {
             findings.push(Finding {
                 severity: Severity::Warning,
                 code: "module-without-patch",
+                hint: hint("module-without-patch"),
                 patch: Some(m.clone()),
                 message: format!(
                     "live patch module {m} is loaded but has no active patch (disabled or replaced, not unloaded)"
@@ -381,6 +420,9 @@ impl Report {
         }
         for f in &self.findings {
             s.push_str(&format!("  {}: {}\n", f.severity.label(), f.message));
+            if !f.hint.is_empty() {
+                s.push_str(&format!("    what to do: {}\n", f.hint));
+            }
         }
         if self.tainted_livepatch == Some(true) {
             s.push_str("  kernel taint K is set: a live patch was applied since boot\n");
@@ -419,6 +461,11 @@ impl Report {
             "klp_watch_status_time_seconds",
             "When klp-watch status last ran, seconds since the epoch.",
             vec![(String::new(), self.time.to_string())],
+        );
+        family(
+            "klp_watch_kernel_info",
+            "The running kernel release.",
+            vec![(format!("{{release=\"{}\"}}", esc(&self.kernel)), "1".to_string())],
         );
         family(
             "klp_watch_livepatch_sysfs",
@@ -621,6 +668,8 @@ mod tests {
         let r = evaluate(i);
         assert_eq!(r.status, Severity::Critical);
         assert_eq!(r.findings[0].code, "transition-stalled");
+        assert!(r.text().contains("    what to do: Run `klp-watch --stacks`"), "{}", r.text());
+        assert!(r.json().contains("\"hint\":\"Run `klp-watch --stacks`"));
         assert_eq!(r.status.exit_code(), 2);
     }
 
@@ -688,6 +737,7 @@ mod tests {
         i.transition_since = BTreeMap::from([("test_klp_callbacks_demo".to_string(), 200)]);
         let text = evaluate(i).prometheus();
         assert!(text.contains("klp_watch_status 2\n"), "{text}");
+        assert!(text.contains("klp_watch_kernel_info{release=\"test\"} 1\n"));
         assert!(text.contains("klp_watch_patch_transition{patch=\"test_klp_callbacks_demo\"} 1\n"));
         assert!(text.contains(
             "klp_watch_patch_transition_seconds{patch=\"test_klp_callbacks_demo\"} 800\n"

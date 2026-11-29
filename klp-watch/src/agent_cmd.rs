@@ -393,6 +393,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                          forced transitions are not seen"
                     ),
                     state: AlertState::Event,
+                    hint: Some(status::hint("ebpf-unavailable").to_string()),
                 });
                 None
             }

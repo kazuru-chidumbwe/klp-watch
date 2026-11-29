@@ -89,6 +89,7 @@ pub fn event_alert(r: &Record, wall_ns: u64) -> Option<Record> {
         patch: None,
         message,
         state: AlertState::Event,
+        hint: Some(crate::status::hint(code).to_string()),
     })
 }
 
@@ -126,6 +127,7 @@ impl AlertTracker {
                     patch: f.patch.clone(),
                     message: f.message.clone(),
                     state: AlertState::Firing,
+                    hint: Some(f.hint.to_string()).filter(|h| !h.is_empty()),
                 });
             }
         }
@@ -138,6 +140,7 @@ impl AlertTracker {
                     patch: f.patch.clone(),
                     message: format!("resolved: {}", f.message),
                     state: AlertState::Resolved,
+                    hint: None,
                 });
             }
         }
@@ -258,6 +261,7 @@ mod tests {
             code,
             patch: Some(patch.to_string()),
             message: message.to_string(),
+            hint: crate::status::hint(code),
         }
     }
 
@@ -360,6 +364,7 @@ mod tests {
             patch: None,
             message: String::new(),
             state: AlertState::Firing,
+            hint: None,
         };
         assert_eq!(record_priority(&in_transition), prio::NOTICE);
     }

@@ -70,6 +70,9 @@ pub enum Record {
         patch: Option<String>,
         message: String,
         state: crate::agent::AlertState,
+        /// What to do about it (firing and event alerts).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hint: Option<String>,
     },
     /// Last line of every run.
     Stop {
