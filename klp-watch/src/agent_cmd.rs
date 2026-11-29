@@ -197,7 +197,9 @@ fn post(curl: &Path, url: &str, body: &str) -> Result<(), String> {
         Err(format!(
             "curl exit {}: {}",
             out.status.code().unwrap_or(-1),
-            String::from_utf8_lossy(&out.stderr).trim().replace(url, "<url>")
+            String::from_utf8_lossy(&out.stderr)
+                .trim()
+                .replace(url, "<url>")
         ))
     }
 }
@@ -214,7 +216,9 @@ fn mail(sendmail: &Path, message: &str) -> Result<(), String> {
             .write_all(message.as_bytes())
             .map_err(|e| format!("write to sendmail: {e}"))?;
     }
-    let status = child.wait().map_err(|e| format!("wait for sendmail: {e}"))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("wait for sendmail: {e}"))?;
     if status.success() {
         Ok(())
     } else {
@@ -233,7 +237,11 @@ impl Delivery {
             return;
         };
         for (i, t) in self.targets.iter().enumerate() {
-            let (curl, url, body) = (self.curl.clone(), t.url().to_string(), notify::webhook_body(t, &s, &self.host));
+            let (curl, url, body) = (
+                self.curl.clone(),
+                t.url().to_string(),
+                notify::webhook_body(t, &s, &self.host),
+            );
             let label = format!("{} target {}", t.kind(), i + 1);
             std::thread::spawn(move || {
                 if let Err(e) = post(&curl, &url, &body) {
@@ -242,7 +250,10 @@ impl Delivery {
             });
         }
         if !self.mail_to.is_empty() {
-            let (sendmail, message) = (self.sendmail.clone(), notify::mail_message(&self.mail_to, &s, &self.host));
+            let (sendmail, message) = (
+                self.sendmail.clone(),
+                notify::mail_message(&self.mail_to, &s, &self.host),
+            );
             std::thread::spawn(move || {
                 if let Err(e) = mail(&sendmail, &message) {
                     eprintln!("<4>klp-watch: notify mail failed: {e}");

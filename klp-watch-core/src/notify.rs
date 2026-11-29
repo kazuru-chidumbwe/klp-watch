@@ -105,7 +105,9 @@ impl Alert {
         let (tag, message) = match self.state {
             AlertState::Resolved => (
                 "RESOLVED".to_string(),
-                self.message.strip_prefix("resolved: ").unwrap_or(&self.message),
+                self.message
+                    .strip_prefix("resolved: ")
+                    .unwrap_or(&self.message),
             ),
             _ => (self.severity.label().to_string(), self.message.as_str()),
         };
@@ -298,7 +300,10 @@ mod tests {
         .unwrap();
         assert_eq!(t.len(), 3);
         assert_eq!(t[0].kind(), "generic");
-        assert_eq!(t[1], Target::Slack("https://hooks.example.invalid/s".into()));
+        assert_eq!(
+            t[1],
+            Target::Slack("https://hooks.example.invalid/s".into())
+        );
         assert_eq!(t[2].kind(), "teams");
         let e = parse_targets("pager https://secret.example.invalid/token").unwrap_err();
         assert!(e.contains("line 1") && !e.contains("secret"), "{e}");
@@ -311,29 +316,67 @@ mod tests {
             min_severity: Severity::Critical,
             ..Policy::default()
         });
-        let warn = alert(Severity::Warning, "in-transition", Some("p"), AlertState::Firing);
+        let warn = alert(
+            Severity::Warning,
+            "in-transition",
+            Some("p"),
+            AlertState::Firing,
+        );
         assert!(n.decide(&warn, 10).is_none(), "below the minimum");
-        let warn_res = alert(Severity::Warning, "in-transition", Some("p"), AlertState::Resolved);
+        let warn_res = alert(
+            Severity::Warning,
+            "in-transition",
+            Some("p"),
+            AlertState::Resolved,
+        );
         assert!(n.decide(&warn_res, 11).is_none(), "its firing was not sent");
-        let crit = alert(Severity::Critical, "transition-stalled", Some("p"), AlertState::Firing);
+        let crit = alert(
+            Severity::Critical,
+            "transition-stalled",
+            Some("p"),
+            AlertState::Firing,
+        );
         assert!(n.decide(&crit, 12).is_some());
-        let crit_res = alert(Severity::Critical, "transition-stalled", Some("p"), AlertState::Resolved);
-        assert!(n.decide(&crit_res, 13).is_some(), "resolution of a sent firing");
+        let crit_res = alert(
+            Severity::Critical,
+            "transition-stalled",
+            Some("p"),
+            AlertState::Resolved,
+        );
+        assert!(
+            n.decide(&crit_res, 13).is_some(),
+            "resolution of a sent firing"
+        );
         assert!(n.decide(&crit_res, 14).is_none(), "only once");
     }
 
     #[test]
     fn transitions_in_progress_are_not_sent() {
         let mut n = Notifier::new(Policy::default());
-        let a = alert(Severity::Warning, "in-transition", Some("p"), AlertState::Firing);
+        let a = alert(
+            Severity::Warning,
+            "in-transition",
+            Some("p"),
+            AlertState::Firing,
+        );
         assert!(n.decide(&a, 1).is_none());
-        let r = alert(Severity::Warning, "in-transition", Some("p"), AlertState::Resolved);
+        let r = alert(
+            Severity::Warning,
+            "in-transition",
+            Some("p"),
+            AlertState::Resolved,
+        );
         assert!(n.decide(&r, 2).is_none());
     }
 
     #[test]
     fn resolved_headline_says_it_once() {
-        let mut a = alert(Severity::Warning, "module-without-patch", Some("p"), AlertState::Resolved);
+        let mut a = alert(
+            Severity::Warning,
+            "module-without-patch",
+            Some("p"),
+            AlertState::Resolved,
+        );
         a.message = "resolved: module p is loaded".into();
         assert_eq!(a.headline("h"), "[RESOLVED] h: module p is loaded");
     }
@@ -384,14 +427,26 @@ mod tests {
             "[CRITICAL] h1: enable-failed message"
         );
         let m = mail_message(&["ops@example.invalid".into()], &s, "h1");
-        assert!(m.starts_with("To: ops@example.invalid\nSubject: [klp-watch] [CRITICAL] h1: enable-failed message\n"));
+        assert!(m.starts_with(
+            "To: ops@example.invalid\nSubject: [klp-watch] [CRITICAL] h1: enable-failed message\n"
+        ));
         let r = Send {
-            alert: alert(Severity::Critical, "transition-stalled", Some("p"), AlertState::Resolved),
+            alert: alert(
+                Severity::Critical,
+                "transition-stalled",
+                Some("p"),
+                AlertState::Resolved,
+            ),
             suppressed_before: 3,
         };
         let sl: serde_json::Value =
             serde_json::from_str(&webhook_body(&Target::Slack("u".into()), &r, "h1")).unwrap();
         assert!(sl["text"].as_str().unwrap().starts_with("[RESOLVED] h1:"));
-        assert!(sl["text"].as_str().unwrap().contains("3 earlier notification(s)"));
+        assert!(
+            sl["text"]
+                .as_str()
+                .unwrap()
+                .contains("3 earlier notification(s)")
+        );
     }
 }
