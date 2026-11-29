@@ -1,0 +1,53 @@
+# Alerting rules for the metrics `klp-watch status --textfile` writes (node_exporter textfile collector).
+# Load with `rule_files:` in prometheus.yml; route with Alertmanager (email, chat, paging).
+# Tested with `promtool test rules klp-watch.rules.test.yml`.
+groups:
+  - name: klp-watch
+    rules:
+      - alert: LivePatchTransitionStalled
+        expr: klp_watch_patch_transition_seconds > 600
+        labels:
+          severity: critical
+        annotations:
+          summary: "Live patch {{ $labels.patch }} stuck in transition on {{ $labels.instance }}"
+          description: >-
+            The patch has been in transition for {{ $value | humanizeDuration }}. Some tasks still run the old
+            code, so the fix is not fully in effect. `klp-watch --stacks` names the tasks that block it.
+
+      - alert: LivePatchTransitionLong
+        # Same condition when the check keeps no state file (no transition clock): transition seen for 10 minutes.
+        expr: klp_watch_patch_transition == 1 unless on (instance, patch) klp_watch_patch_transition_seconds
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Live patch {{ $labels.patch }} in transition for over 10 minutes on {{ $labels.instance }}"
+          description: "Some tasks have not switched to the patched code. `klp-watch --stacks` names them."
+
+      - alert: LivePatchModuleWithoutPatch
+        expr: klp_watch_module_without_patch == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Live patch module {{ $labels.module }} loaded without an active patch on {{ $labels.instance }}"
+          description: >-
+            The module was disabled or replaced by a cumulative patch but never unloaded. Its fixes are not in
+            effect. If a newer patch replaced it, unload it; otherwise check why it was disabled.
+
+      - alert: LivePatchStatusUnknown
+        expr: klp_watch_status == 3
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "klp-watch cannot read live patch state on {{ $labels.instance }}"
+          description: "Run `klp-watch status` on the host to see the error."
+
+      - alert: LivePatchStatusStale
+        expr: time() - klp_watch_status_time_seconds > 900
+        labels:
+          severity: warning
+        annotations:
+          summary: "klp-watch status has not run for 15 minutes on {{ $labels.instance }}"
+          description: "Check `systemctl status klp-watch-status.timer` and the textfile directory."

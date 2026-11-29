@@ -81,6 +81,10 @@ pub struct Report {
     /// Modules whose `/sys/module/<name>/taint` holds K, that is live patch modules, loaded now.
     pub livepatch_modules: Vec<String>,
     pub findings: Vec<Finding>,
+    /// Seconds each patch now in transition has been seen in transition (needs the state file).
+    pub transition_seconds: BTreeMap<String, u64>,
+    /// When the report was made, seconds since the epoch.
+    pub time: u64,
 }
 
 fn flag(p: &Path) -> Option<bool> {
@@ -277,6 +281,11 @@ pub fn evaluate(i: Inputs) -> Report {
         .map(|f| f.severity)
         .max()
         .unwrap_or(Severity::Ok);
+    let transition_seconds = i
+        .transition_since
+        .iter()
+        .map(|(p, since)| (p.clone(), i.now.saturating_sub(*since)))
+        .collect();
     Report {
         schema: 1,
         status,
@@ -286,6 +295,8 @@ pub fn evaluate(i: Inputs) -> Report {
         patches,
         livepatch_modules: i.livepatch_modules,
         findings,
+        transition_seconds,
+        time: i.now,
     }
 }
 
@@ -380,6 +391,112 @@ impl Report {
     pub fn json(&self) -> String {
         serde_json::to_string(self).unwrap_or_default()
     }
+
+    /// Prometheus text format for the node_exporter textfile collector. Attributes the kernel does
+    /// not have produce no series rather than a zero.
+    pub fn prometheus(&self) -> String {
+        fn esc(v: &str) -> String {
+            v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+        }
+        fn b(v: bool) -> u8 {
+            u8::from(v)
+        }
+        let mut s = String::new();
+        let mut family = |name: &str, help: &str, rows: Vec<(String, String)>| {
+            s.push_str(&format!("# HELP {name} {help}\n# TYPE {name} gauge\n"));
+            for (labels, value) in rows {
+                s.push_str(&format!("{name}{labels} {value}\n"));
+            }
+        };
+        family(
+            "klp_watch_status",
+            "Live patch status: 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN.",
+            vec![(String::new(), (self.status as i32).to_string())],
+        );
+        family(
+            "klp_watch_status_time_seconds",
+            "When klp-watch status last ran, seconds since the epoch.",
+            vec![(String::new(), self.time.to_string())],
+        );
+        family(
+            "klp_watch_livepatch_sysfs",
+            "1 if /sys/kernel/livepatch exists.",
+            vec![(String::new(), b(self.livepatch_sysfs).to_string())],
+        );
+        if let Some(t) = self.tainted_livepatch {
+            family(
+                "klp_watch_kernel_tainted_livepatch",
+                "Kernel taint K: a live patch was applied since boot (sticky until reboot).",
+                vec![(String::new(), b(t).to_string())],
+            );
+        }
+        let per_patch = |f: &dyn Fn(&Patch) -> Option<String>| -> Vec<(String, String)> {
+            self.patches
+                .iter()
+                .filter_map(|p| f(p).map(|v| (format!("{{patch=\"{}\"}}", esc(&p.name)), v)))
+                .collect()
+        };
+        family(
+            "klp_watch_patch_enabled",
+            "1 if the patch is enabled.",
+            per_patch(&|p| p.enabled.map(|v| b(v).to_string())),
+        );
+        family(
+            "klp_watch_patch_transition",
+            "1 while the patch is in transition.",
+            per_patch(&|p| p.transition.map(|v| b(v).to_string())),
+        );
+        family(
+            "klp_watch_patch_transition_seconds",
+            "Seconds the patch has been in transition, from the state file.",
+            per_patch(&|p| self.transition_seconds.get(&p.name).map(|v| v.to_string())),
+        );
+        family(
+            "klp_watch_patch_replace",
+            "1 for a cumulative (replace) patch; absent before Linux 6.11.",
+            per_patch(&|p| p.replace.map(|v| b(v).to_string())),
+        );
+        let objects = self
+            .patches
+            .iter()
+            .flat_map(|p| {
+                p.objects.iter().filter_map(move |o| {
+                    o.patched.map(|v| {
+                        (
+                            format!("{{patch=\"{}\",object=\"{}\"}}", esc(&p.name), esc(&o.name)),
+                            b(v).to_string(),
+                        )
+                    })
+                })
+            })
+            .collect();
+        family(
+            "klp_watch_object_patched",
+            "1 if the object is patched; 0 is normal when the target module is not loaded. Absent before Linux 6.1.",
+            objects,
+        );
+        let orphans = self
+            .findings
+            .iter()
+            .filter(|f| f.code == "module-without-patch")
+            .filter_map(|f| f.patch.as_ref())
+            .map(|m| (format!("{{module=\"{}\"}}", esc(m)), "1".to_string()))
+            .collect();
+        family(
+            "klp_watch_module_without_patch",
+            "A live patch module that is loaded but has no active patch (disabled or replaced, not unloaded).",
+            orphans,
+        );
+        s
+    }
+}
+
+/// Write `text` to `path` atomically, for the node_exporter textfile collector (which must never read a
+/// half-written file).
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = path.with_extension("prom.tmp");
+    fs::write(&tmp, text)?;
+    fs::rename(tmp, path)
 }
 
 #[cfg(test)]
@@ -558,6 +675,32 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
         assert_eq!(v["schema"], 1);
         assert_eq!(v["status"], "ok");
+    }
+
+    #[test]
+    fn prometheus_text() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), TRIXIE_B);
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        let mut i = inputs(Ok(Some(patches)), vec!["old_patch".to_string()]);
+        i.transition_since = BTreeMap::from([("test_klp_callbacks_demo".to_string(), 200)]);
+        let text = evaluate(i).prometheus();
+        assert!(text.contains("klp_watch_status 2\n"), "{text}");
+        assert!(text.contains("klp_watch_patch_transition{patch=\"test_klp_callbacks_demo\"} 1\n"));
+        assert!(text.contains("klp_watch_patch_transition_seconds{patch=\"test_klp_callbacks_demo\"} 800\n"));
+        assert!(text.contains("klp_watch_object_patched{patch=\"livepatch_sample\",object=\"vmlinux\"} 1\n"));
+        assert!(text.contains("klp_watch_module_without_patch{module=\"old_patch\"} 1\n"));
+        // every sample line belongs to a family declared just before it
+        for line in text.lines().filter(|l| !l.starts_with('#')) {
+            let name = line.split(['{', ' ']).next().unwrap();
+            assert!(text.contains(&format!("# TYPE {name} gauge")), "{line}");
+        }
+
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), JAMMY_B);
+        let text = evaluate(inputs(read_patches(d.path()), vec![])).prometheus();
+        assert!(!text.contains("klp_watch_object_patched{"), "no series before Linux 6.1");
+        assert!(!text.contains("klp_watch_patch_replace{"), "no series before Linux 6.11");
     }
 
     #[test]

@@ -1,0 +1,27 @@
+# Runs `klp-watch status` once: writes Prometheus metrics for the node_exporter textfile collector and one
+# line to the journal (SYSLOG_IDENTIFIER=klp-watch), for example
+#   LIVEPATCH CRITICAL - demo has been patching for 720 s (limit 600 s); ... | patches=1 ...
+# Exit status 0 OK and 1 WARNING count as success; 2 CRITICAL and 3 UNKNOWN mark the unit failed, so any
+# monitoring of failed systemd units alerts, and OnFailure= can call a notifier.
+[Unit]
+Description=klp-watch live patch status check
+Documentation=https://github.com/kazuru-chidumbwe/klp-watch
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/klp-watch status --nagios --state /run/klp-watch/status-state.json --textfile /var/lib/prometheus/node-exporter/klp-watch.prom
+SuccessExitStatus=1
+SyslogIdentifier=klp-watch
+RuntimeDirectory=klp-watch
+RuntimeDirectoryPreserve=yes
+# status reads sysfs and /proc only
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prometheus/node-exporter
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+# OnFailure=klp-watch-notify@%n.service

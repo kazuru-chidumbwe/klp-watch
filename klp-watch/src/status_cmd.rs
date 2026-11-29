@@ -13,6 +13,7 @@ pub const USAGE: &str = "\
 klp-watch status: report live patch state once and exit (no root, no eBPF).
 
 Usage: klp-watch status [--json | --nagios] [--stall-after SECS] [--state FILE | --no-state]
+                        [--textfile FILE]
 
   --json             one JSON object (schema 1) instead of text
   --nagios           one line with performance data, for Nagios, Icinga or Zabbix checks
@@ -20,6 +21,8 @@ Usage: klp-watch status [--json | --nagios] [--stall-after SECS] [--state FILE |
   --state FILE       where the transition clock is kept between runs
                      (default /run/klp-watch/status-state.json; without it a transition is only a WARNING)
   --no-state         keep no clock
+  --textfile FILE    also write Prometheus metrics to FILE (atomically), for the node_exporter textfile
+                     collector, e.g. /var/lib/prometheus/node-exporter/klp-watch.prom
 
 Exit status: 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN.";
 
@@ -34,12 +37,18 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
     let mut format = Format::Text;
     let mut state = Some(PathBuf::from("/run/klp-watch/status-state.json"));
     let mut stall_after = 600u64;
+    let mut textfile: Option<PathBuf> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => format = Format::Json,
             "--nagios" => format = Format::Nagios,
             "--no-state" => state = None,
+            "--textfile" => {
+                textfile = Some(PathBuf::from(
+                    it.next().ok_or_else(|| anyhow!("--textfile needs a file"))?,
+                ))
+            }
             "--state" => {
                 state = Some(PathBuf::from(
                     it.next().ok_or_else(|| anyhow!("--state needs a file"))?,
@@ -91,6 +100,11 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         now,
         stall_after,
     });
+    if let Some(path) = &textfile {
+        // A check that cannot write its metrics must say so: the alert rules would go stale silently.
+        status::write_atomic(path, &report.prometheus())
+            .with_context(|| format!("write {}", path.display()))?;
+    }
     match format {
         Format::Text => print!("{}", report.text()),
         Format::Json => println!("{}", report.json()),
