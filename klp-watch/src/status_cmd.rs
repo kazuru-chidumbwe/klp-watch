@@ -46,7 +46,8 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
             "--no-state" => state = None,
             "--textfile" => {
                 textfile = Some(PathBuf::from(
-                    it.next().ok_or_else(|| anyhow!("--textfile needs a file"))?,
+                    it.next()
+                        .ok_or_else(|| anyhow!("--textfile needs a file"))?,
                 ))
             }
             "--state" => {

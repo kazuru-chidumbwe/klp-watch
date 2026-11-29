@@ -396,7 +396,9 @@ impl Report {
     /// not have produce no series rather than a zero.
     pub fn prometheus(&self) -> String {
         fn esc(v: &str) -> String {
-            v.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
+            v.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
         }
         fn b(v: bool) -> u8 {
             u8::from(v)
@@ -687,8 +689,12 @@ mod tests {
         let text = evaluate(i).prometheus();
         assert!(text.contains("klp_watch_status 2\n"), "{text}");
         assert!(text.contains("klp_watch_patch_transition{patch=\"test_klp_callbacks_demo\"} 1\n"));
-        assert!(text.contains("klp_watch_patch_transition_seconds{patch=\"test_klp_callbacks_demo\"} 800\n"));
-        assert!(text.contains("klp_watch_object_patched{patch=\"livepatch_sample\",object=\"vmlinux\"} 1\n"));
+        assert!(text.contains(
+            "klp_watch_patch_transition_seconds{patch=\"test_klp_callbacks_demo\"} 800\n"
+        ));
+        assert!(text.contains(
+            "klp_watch_object_patched{patch=\"livepatch_sample\",object=\"vmlinux\"} 1\n"
+        ));
         assert!(text.contains("klp_watch_module_without_patch{module=\"old_patch\"} 1\n"));
         // every sample line belongs to a family declared just before it
         for line in text.lines().filter(|l| !l.starts_with('#')) {
@@ -699,8 +705,14 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         from_capture(d.path(), JAMMY_B);
         let text = evaluate(inputs(read_patches(d.path()), vec![])).prometheus();
-        assert!(!text.contains("klp_watch_object_patched{"), "no series before Linux 6.1");
-        assert!(!text.contains("klp_watch_patch_replace{"), "no series before Linux 6.11");
+        assert!(
+            !text.contains("klp_watch_object_patched{"),
+            "no series before Linux 6.1"
+        );
+        assert!(
+            !text.contains("klp_watch_patch_replace{"),
+            "no series before Linux 6.11"
+        );
     }
 
     #[test]
