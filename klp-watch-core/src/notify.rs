@@ -461,7 +461,10 @@ mod tests {
         let sl: serde_json::Value =
             serde_json::from_str(&webhook_body(&Target::Slack("u".into()), &r, "h1")).unwrap();
         assert!(sl["text"].as_str().unwrap().starts_with("[RESOLVED] h1:"));
-        assert!(!sl["text"].as_str().unwrap().contains("What to do"), "no advice on a resolution");
+        assert!(
+            !sl["text"].as_str().unwrap().contains("What to do"),
+            "no advice on a resolution"
+        );
         assert!(
             sl["text"]
                 .as_str()

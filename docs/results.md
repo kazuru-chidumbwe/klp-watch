@@ -33,6 +33,9 @@ script before the run. `check-status.sh` runs unprivileged; the agent runs as ro
 | 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
 | 2026-11-29 | 7.0.0-44-generic | Ubuntu 26.04 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
 
+| 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-wazuh.py` on the JSON log of a `check-agent.sh` run, Wazuh manager 4.12.0 | 65 of 65 lines fire the expected rule (or none) |
+| 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-grafana.py` on the metrics of that run, node_exporter 1.9.1, Prometheus 3.5.0, Grafana 12.0.2 | 14 of 14: every panel query returns data (the transition panel is empty, as expected with no transition), import and read back |
+
 On Linux 5.15, forcing one transition marks every loaded patch as forced, so their modules can no longer be
 unloaded; `check-agent.sh` therefore removes the sample patch before it forces a transition.
 

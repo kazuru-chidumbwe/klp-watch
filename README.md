@@ -50,8 +50,12 @@ LIVEPATCH CRITICAL - test_klp_callbacks_demo has been patching for 6 s (limit 5 
     test_klp_callbacks_mod: 0 function(s), patched no
     vmlinux: 0 function(s), patched yes
   CRITICAL: test_klp_callbacks_demo has been patching for 6 s (limit 5 s); some tasks have not switched
+    what to do: Run `klp-watch --stacks` to see which tasks hold it up and where they sleep; the kernel keeps retrying. Forcing the transition skips the consistency check and is a last resort.
   kernel taint K is set: a live patch was applied since boot
 ```
+
+Every finding comes with a short "what to do" hint, in the text, in `--json` (`hint`), in the agent's alerts and in
+notifications. The hints point at evidence to gather and name forcing a transition only as a last resort.
 
 `--nagios` prints one line with performance data:
 
@@ -68,7 +72,7 @@ LIVEPATCH WARNING - live patch module livepatch_sample is loaded but has no acti
 
 The transition clock is kept between runs in `/run/klp-watch/status-state.json` (`--state FILE`, `--no-state`).
 `--json` prints one JSON object (`"schema": 1`). `--textfile FILE` also writes Prometheus metrics, atomically, for
-the node_exporter textfile collector. Attributes an older kernel does not have (`patched` before 6.1, `replace`
+the node_exporter textfile collector, including the running kernel (`klp_watch_kernel_info{release}`). Attributes an older kernel does not have (`patched` before 6.1, `replace`
 before 6.11, `stack_order` before 6.14) are absent, never reported as 0.
 
 `contrib/systemd/klp-watch-status.{service,timer}` run it every minute; a CRITICAL or UNKNOWN result fails the unit,
@@ -120,6 +124,23 @@ resolution is sent when its alert was sent. A message as Slack receives it:
 ```text
 [CRITICAL] host1: a live patch failed to enable: klp_enable_patch returned -22
 ```
+
+### Grafana
+
+`contrib/grafana/klp-watch.json` is a dashboard for the same metrics: status per host, modules left without their
+patch, time since the last check, every live patch with its state, kernel releases, time in transition, alerts by
+code, failed enables, forced transitions, and whether each agent traces with eBPF. Import it and pick the Prometheus
+data source. `scripts/check-grafana.py` runs every panel query against a Prometheus fed with real metrics and imports
+the dashboard through Grafana's API.
+
+### Wazuh
+
+`contrib/wazuh/klp-watch_rules.xml` turns the agent's JSON log (`--json-log`) into Wazuh alerts: failed enables and
+stalled transitions at level 12, forced transitions at 8, a module left without its patch at 7, eBPF unavailable at
+5, resolutions and transitions at 3, plus an audit trail of every patch enabled and removed. Wazuh's built-in JSON
+decoder reads the log (`contrib/wazuh/ossec.conf.snippet`), so no decoder is needed. Each alert's description carries
+the message and the hint. `scripts/check-wazuh.py` runs a log through `wazuh-logtest` and checks the rule each line
+fires.
 
 ### Prometheus alert rules
 
@@ -220,6 +241,5 @@ interface, so klp-watch does not see Ksplice updates.
 ## Not yet
 
 - The patch name inside kernel events (today it comes from the `sysfs` and `blocked` lines).
-- Wazuh decoder and rules, and a Grafana dashboard (planned for v0.2).
 - `klp-watch doctor`, a kernel test matrix in CI, eBPF probes in C (CO-RE) so distributions can build with their
   stable toolchains, and packages.

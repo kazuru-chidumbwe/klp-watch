@@ -1,0 +1,190 @@
+{
+  "title": "klp-watch: Linux live patches",
+  "uid": "klp-watch",
+  "description": "Live patch state per host from klp-watch status or klp-watch agent (Prometheus textfile metrics). https://github.com/kazuru-chidumbwe/klp-watch",
+  "tags": ["klp-watch", "livepatch", "linux"],
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "time": { "from": "now-24h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Data source",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {}
+      },
+      {
+        "name": "instance",
+        "label": "Host",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "${datasource}" },
+        "query": { "query": "label_values(klp_watch_status, instance)", "refId": "instance" },
+        "definition": "label_values(klp_watch_status, instance)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": { "text": "All", "value": "$__all" },
+        "refresh": 2,
+        "sort": 1
+      }
+    ]
+  },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Status",
+      "description": "Worst live patch status per host: OK, WARNING (in transition, or a module left without its patch), CRITICAL (stalled transition), UNKNOWN.",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "max by (instance) (klp_watch_status{instance=~\"$instance\"})", "legendFormat": "{{instance}}" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none", "textMode": "value_and_name" },
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": {
+              "0": { "text": "OK", "color": "green" },
+              "1": { "text": "WARNING", "color": "orange" },
+              "2": { "text": "CRITICAL", "color": "red" },
+              "3": { "text": "UNKNOWN", "color": "purple" } } }
+          ],
+          "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null } ] }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Modules left without their patch",
+      "description": "Live patch modules that stay loaded although their patch was disabled or replaced. Their fixes are not in effect.",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(klp_watch_module_without_patch{instance=~\"$instance\"}) or vector(0)", "legendFormat": "modules" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none" },
+      "fieldConfig": { "defaults": { "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] } }, "overrides": [] }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Last check",
+      "description": "Seconds since klp-watch last wrote its metrics. Over 15 minutes means the check or the agent stopped.",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "time() - max by (instance) (klp_watch_status_time_seconds{instance=~\"$instance\"})", "legendFormat": "{{instance}}" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "value", "graphMode": "none" },
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 900 } ] } }, "overrides": [] }
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Live patches",
+      "description": "Every patch under /sys/kernel/livepatch per host. Replace is absent before Linux 6.11.",
+      "gridPos": { "x": 0, "y": 5, "w": 16, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "klp_watch_patch_enabled{instance=~\"$instance\"}", "format": "table", "instant": true },
+        { "refId": "B", "expr": "klp_watch_patch_transition{instance=~\"$instance\"}", "format": "table", "instant": true },
+        { "refId": "C", "expr": "klp_watch_patch_replace{instance=~\"$instance\"}", "format": "table", "instant": true }
+      ],
+      "transformations": [
+        { "id": "merge", "options": {} },
+        { "id": "organize", "options": {
+          "excludeByName": { "Time": true, "__name__": true, "job": true },
+          "renameByName": { "Value #A": "enabled", "Value #B": "in transition", "Value #C": "replace (cumulative)" } } }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": { "showHeader": true }
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Kernels",
+      "gridPos": { "x": 16, "y": 5, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "max by (instance, release) (klp_watch_kernel_info{instance=~\"$instance\"})", "format": "table", "instant": true }
+      ],
+      "transformations": [
+        { "id": "organize", "options": { "excludeByName": { "Time": true, "Value": true } } }
+      ],
+      "fieldConfig": { "defaults": {}, "overrides": [] },
+      "options": { "showHeader": true }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Time in transition",
+      "description": "How long each patch has been applying or being removed. A transition normally ends in seconds; the stalled alert fires at 10 minutes.",
+      "gridPos": { "x": 0, "y": 13, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "klp_watch_patch_transition_seconds{instance=~\"$instance\"}", "legendFormat": "{{instance}} {{patch}}" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s", "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Alerts by code",
+      "description": "Alerts raised by klp-watch agent (stalled, forced, failed enable, module left without its patch, and transitions in progress).",
+      "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (code, severity) (increase(klp_watch_alerts_total{instance=~\"$instance\"}[$__rate_interval]))", "legendFormat": "{{code}} ({{severity}})" }
+      ],
+      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 60 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Failed enables",
+      "description": "klp_enable_patch errors seen by the agent in the selected range: the fixes in those patches are not applied.",
+      "gridPos": { "x": 0, "y": 21, "w": 8, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(klp_watch_enable_failures_total{instance=~\"$instance\"}[$__range])) or vector(0)", "legendFormat": "failed enables" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none" },
+      "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } }, "overrides": [] }
+    },
+    {
+      "id": 9,
+      "type": "stat",
+      "title": "Forced transitions",
+      "gridPos": { "x": 8, "y": 21, "w": 8, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum(increase(klp_watch_transitions_forced_total{instance=~\"$instance\"}[$__range])) or vector(0)", "legendFormat": "forced" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none" },
+      "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] } }, "overrides": [] }
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Agent tracing with eBPF",
+      "description": "1 where klp-watch agent traces with eBPF; 0 where it only polls sysfs (failed enables and forced transitions are then not seen).",
+      "gridPos": { "x": 16, "y": 21, "w": 8, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "max by (instance) (klp_watch_agent_ebpf{instance=~\"$instance\"})", "legendFormat": "{{instance}}" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none", "textMode": "value_and_name" },
+      "fieldConfig": { "defaults": { "mappings": [ { "type": "value", "options": { "0": { "text": "polling", "color": "orange" }, "1": { "text": "eBPF", "color": "green" } } } ] }, "overrides": [] }
+    }
+  ]
+}

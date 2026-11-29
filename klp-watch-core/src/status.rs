@@ -465,7 +465,10 @@ impl Report {
         family(
             "klp_watch_kernel_info",
             "The running kernel release.",
-            vec![(format!("{{release=\"{}\"}}", esc(&self.kernel)), "1".to_string())],
+            vec![(
+                format!("{{release=\"{}\"}}", esc(&self.kernel)),
+                "1".to_string(),
+            )],
         );
         family(
             "klp_watch_livepatch_sysfs",
@@ -668,7 +671,12 @@ mod tests {
         let r = evaluate(i);
         assert_eq!(r.status, Severity::Critical);
         assert_eq!(r.findings[0].code, "transition-stalled");
-        assert!(r.text().contains("    what to do: Run `klp-watch --stacks`"), "{}", r.text());
+        assert!(
+            r.text()
+                .contains("    what to do: Run `klp-watch --stacks`"),
+            "{}",
+            r.text()
+        );
         assert!(r.json().contains("\"hint\":\"Run `klp-watch --stacks`"));
         assert_eq!(r.status.exit_code(), 2);
     }
