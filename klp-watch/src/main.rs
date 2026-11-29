@@ -4,6 +4,7 @@ use std::{io::Write, path::Path, time::Duration};
 
 use anyhow::{Context as _, anyhow};
 use aya::{
+    Ebpf,
     maps::{MapData, PerCpuArray, RingBuf},
     programs::KProbe,
 };
@@ -15,12 +16,13 @@ use klp_watch_core::{
     tasks::{self, BlockTracker},
 };
 use log::{debug, warn};
-
-mod status_cmd;
 use tokio::{
     io::unix::AsyncFd,
     signal::unix::{SignalKind, signal},
 };
+
+mod agent_cmd;
+mod status_cmd;
 
 const SYSFS: &str = "/sys/kernel/livepatch";
 const PROC: &str = "/proc";
@@ -30,6 +32,7 @@ klp-watch: trace Linux livepatch transitions as JSON lines (needs root).
 
 Usage: klp-watch [--poll-ms N] [--blocked-after-ms N] [--stacks]
        klp-watch status [--json | --nagios] ...   one-shot report, no root (see klp-watch status --help)
+       klp-watch agent [...]                       always-on service with alerts (see klp-watch agent --help)
 
   --poll-ms N           how often to read sysfs and task states (default 1000)
   --blocked-after-ms N  report blocking tasks once a transition has run this long (default 2000)
@@ -86,15 +89,22 @@ fn wall_now() -> u64 {
     clock::wall_ns(clock::monotonic_ns(), clock::realtime_offset_ns())
 }
 
-/// Print every change under /sys/kernel/livepatch since the last reading.
-fn check_sysfs(last: &mut Snapshot) {
+fn kernel_release() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// Pass every change under /sys/kernel/livepatch since the last reading to `out`.
+fn check_sysfs(last: &mut Snapshot, out: &mut dyn FnMut(&Record)) {
     let now = sysfs::read(Path::new(SYSFS)).unwrap_or_default();
     if now == *last {
         return;
     }
     let wall_ns = wall_now();
     for (patch, state) in sysfs::diff(last, &now) {
-        emit(&Record::Sysfs {
+        out(&Record::Sysfs {
             wall_ns,
             patch,
             present: state.is_some(),
@@ -105,18 +115,98 @@ fn check_sysfs(last: &mut Snapshot) {
     *last = now;
 }
 
-/// Print every event waiting in the ring buffer.
-fn drain(ring: &mut RingBuf<MapData>, events: &mut u64, malformed: &mut u64) {
+/// Pass every event waiting in the ring buffer to `out`.
+fn drain(
+    ring: &mut RingBuf<MapData>,
+    events: &mut u64,
+    malformed: &mut u64,
+    out: &mut dyn FnMut(&Record),
+) {
     // One offset per batch: the events in a batch are read within microseconds.
     let offset = clock::realtime_offset_ns();
     while let Some(item) = ring.next() {
         match record::decode(&item) {
             Some(ev) => {
                 *events += 1;
-                emit(&record::from_event(&ev, offset));
+                out(&record::from_event(&ev, offset));
             }
             None => *malformed += 1,
         }
+    }
+}
+
+/// The loaded eBPF object with its probes attached, the ring buffer and the drop counter.
+struct Tracer {
+    // Keeps the programs attached for as long as the tracer lives.
+    _ebpf: Ebpf,
+    fd: AsyncFd<RingBuf<MapData>>,
+    drops: PerCpuArray<MapData, u64>,
+}
+
+impl Tracer {
+    /// Load the eBPF object and attach every probe, passing one Probe record per probe to `out`.
+    fn load(out: &mut dyn FnMut(&Record)) -> anyhow::Result<Self> {
+        // Needed on kernels without memcg-based BPF memory accounting.
+        let rlim = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        // SAFETY: rlim is a valid rlimit.
+        let ret = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) };
+        if ret != 0 {
+            debug!("remove limit on locked memory failed, ret is: {ret}");
+        }
+        let mut ebpf = aya::Ebpf::load(aya::include_bytes_aligned!(concat!(
+            env!("OUT_DIR"),
+            "/klp-watch"
+        )))
+        .context("load the eBPF object (are you root?)")?;
+        for probe in PROBES.iter() {
+            let program: &mut KProbe = ebpf
+                .program_mut(probe.program)
+                .ok_or_else(|| anyhow!("program {} missing from the eBPF object", probe.program))?
+                .try_into()?;
+            program
+                .load()
+                .with_context(|| format!("load {}", probe.program))?;
+            let error = program.attach(probe.function, 0).err().map(|e| {
+                warn!("attach {} to {} failed: {e}", probe.program, probe.function);
+                e.to_string()
+            });
+            out(&Record::Probe {
+                function: probe.function.to_string(),
+                program: probe.program.to_string(),
+                on_return: probe.on_return,
+                attached: error.is_none(),
+                error,
+            });
+        }
+        let drops = PerCpuArray::<_, u64>::try_from(
+            ebpf.take_map("DROPS")
+                .ok_or_else(|| anyhow!("no DROPS map"))?,
+        )?;
+        let ring = RingBuf::try_from(
+            ebpf.take_map("EVENTS")
+                .ok_or_else(|| anyhow!("no EVENTS map"))?,
+        )?;
+        // SAFETY: the ring buffer owns its file descriptor, which stays open and unchanged
+        // while the AsyncFd owns it.
+        let fd = unsafe { AsyncFd::register_with_interest(ring, tokio::io::Interest::READABLE) }?;
+        Ok(Self {
+            _ebpf: ebpf,
+            fd,
+            drops,
+        })
+    }
+
+    fn dropped(&self) -> u64 {
+        self.drops
+            .get(&DROPS_INDEX, 0)
+            .map(|v| v.iter().sum())
+            .unwrap_or_else(|e| {
+                warn!("read DROPS failed: {e}");
+                0
+            })
     }
 }
 
@@ -124,79 +214,37 @@ fn drain(ring: &mut RingBuf<MapData>, events: &mut u64, malformed: &mut u64) {
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("status") {
-        // Monitoring checks read the exit status, so an argument error is UNKNOWN (3), not 1.
-        let code = status_cmd::run(&args[1..]).unwrap_or_else(|e| {
-            eprintln!("klp-watch status: {e}");
-            3
-        });
-        std::process::exit(code);
+    match args.first().map(String::as_str) {
+        Some("status") => {
+            // Monitoring checks read the exit status, so an argument error is UNKNOWN (3), not 1.
+            let code = status_cmd::run(&args[1..]).unwrap_or_else(|e| {
+                eprintln!("klp-watch status: {e}");
+                3
+            });
+            std::process::exit(code);
+        }
+        Some("agent") => return agent_cmd::run(&args[1..]).await,
+        _ => {}
     }
     let Some(opts) = parse_args()? else {
         return Ok(());
     };
 
-    // Needed on kernels without memcg-based BPF memory accounting.
-    let rlim = libc::rlimit {
-        rlim_cur: libc::RLIM_INFINITY,
-        rlim_max: libc::RLIM_INFINITY,
-    };
-    // SAFETY: rlim is a valid rlimit.
-    let ret = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) };
-    if ret != 0 {
-        debug!("remove limit on locked memory failed, ret is: {ret}");
-    }
-
-    let mut ebpf = aya::Ebpf::load(aya::include_bytes_aligned!(concat!(
-        env!("OUT_DIR"),
-        "/klp-watch"
-    )))
-    .context("load the eBPF object (are you root?)")?;
-
-    emit(&Record::Start {
+    let mut out = |r: &Record| emit(r);
+    // The object loads before the first line, so a run without root prints only the error.
+    let mut probes = Vec::new();
+    let mut tracer = Tracer::load(&mut |r: &Record| probes.push(r.clone()))?;
+    out(&Record::Start {
         version: env!("CARGO_PKG_VERSION").to_string(),
-        kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
+        kernel: kernel_release(),
         wall_ns: wall_now(),
     });
-
-    for probe in PROBES.iter() {
-        let program: &mut KProbe = ebpf
-            .program_mut(probe.program)
-            .ok_or_else(|| anyhow!("program {} missing from the eBPF object", probe.program))?
-            .try_into()?;
-        program
-            .load()
-            .with_context(|| format!("load {}", probe.program))?;
-        let error = program.attach(probe.function, 0).err().map(|e| {
-            warn!("attach {} to {} failed: {e}", probe.program, probe.function);
-            e.to_string()
-        });
-        emit(&Record::Probe {
-            function: probe.function.to_string(),
-            program: probe.program.to_string(),
-            on_return: probe.on_return,
-            attached: error.is_none(),
-            error,
-        });
+    for p in &probes {
+        out(p);
     }
 
     let mut snapshot = Snapshot::new();
-    check_sysfs(&mut snapshot);
-
-    let drops = PerCpuArray::<_, u64>::try_from(
-        ebpf.take_map("DROPS")
-            .ok_or_else(|| anyhow!("no DROPS map"))?,
-    )?;
-    let ring = RingBuf::try_from(
-        ebpf.take_map("EVENTS")
-            .ok_or_else(|| anyhow!("no EVENTS map"))?,
-    )?;
-    // SAFETY: the ring buffer owns its file descriptor, which stays open and unchanged
-    // while the AsyncFd owns it.
-    let mut fd = unsafe { AsyncFd::register_with_interest(ring, tokio::io::Interest::READABLE) }?;
+    check_sysfs(&mut snapshot, &mut out);
 
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -208,22 +256,22 @@ async fn main() -> anyhow::Result<()> {
         tokio::select! {
             _ = sigint.recv() => break,
             _ = sigterm.recv() => break,
-            guard = fd.readable_mut() => {
+            guard = tracer.fd.readable_mut() => {
                 let mut guard = guard?;
-                drain(guard.get_inner_mut(), &mut events, &mut malformed);
+                drain(guard.get_inner_mut(), &mut events, &mut malformed, &mut out);
                 guard.clear_ready();
                 // A transition step changes sysfs; record the change next to the event.
-                check_sysfs(&mut snapshot);
+                check_sysfs(&mut snapshot, &mut out);
             }
             _ = tick.tick() => {
-                check_sysfs(&mut snapshot);
+                check_sysfs(&mut snapshot, &mut out);
                 let transition = snapshot
                     .iter()
                     .find(|(_, s)| s.in_transition())
                     .map(|(name, s)| (name.as_str(), s.target_state()));
                 let stacks = opts.stacks;
                 if let Some(rep) = tracker.poll(clock::monotonic_ns(), transition, || tasks::scan(Path::new(PROC), stacks)) {
-                    emit(&Record::Blocked {
+                    out(&Record::Blocked {
                         wall_ns: wall_now(),
                         patch: rep.patch,
                         target: record::target_name(rep.target_state),
@@ -236,19 +284,12 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Events that arrived after the last wake-up.
-    drain(fd.get_mut(), &mut events, &mut malformed);
-    check_sysfs(&mut snapshot);
-    let dropped: u64 = drops
-        .get(&DROPS_INDEX, 0)
-        .map(|v| v.iter().sum())
-        .unwrap_or_else(|e| {
-            warn!("read DROPS failed: {e}");
-            0
-        });
-    emit(&Record::Stop {
+    drain(tracer.fd.get_mut(), &mut events, &mut malformed, &mut out);
+    check_sysfs(&mut snapshot, &mut out);
+    out(&Record::Stop {
         wall_ns: wall_now(),
         events,
-        drops: dropped,
+        drops: tracer.dropped(),
         malformed,
     });
     Ok(())

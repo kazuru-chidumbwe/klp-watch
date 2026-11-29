@@ -2,6 +2,7 @@
 //! events, turning kernel timestamps into wall time, reading `/sys/kernel/livepatch`, and finding
 //! the tasks that hold up a transition from `/proc/<pid>/task/<tid>/patch_state`.
 
+pub mod agent;
 pub mod clock;
 pub mod record;
 pub mod status;

@@ -60,6 +60,17 @@ pub enum Record {
         transition_ms: u64,
         tasks: Vec<crate::tasks::Task>,
     },
+    /// An alert raised by `klp-watch agent`: a status condition firing or resolving, or a kernel event that is
+    /// an alert by itself.
+    Alert {
+        wall_ns: u64,
+        severity: crate::status::Severity,
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        patch: Option<String>,
+        message: String,
+        state: crate::agent::AlertState,
+    },
     /// Last line of every run.
     Stop {
         wall_ns: u64,
