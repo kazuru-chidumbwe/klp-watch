@@ -286,7 +286,7 @@ mod tests {
         assert!(t.update(&[warn2], 2).is_empty());
         // stalled replaces in-transition
         let crit = finding(Severity::Critical, "transition-stalled", "demo", "demo has been patching for 700 s");
-        let got = states(&t.update(&[crit.clone()], 3));
+        let got = states(&t.update(std::slice::from_ref(&crit), 3));
         assert!(got.contains(&("transition-stalled".into(), AlertState::Firing)));
         assert!(got.contains(&("in-transition".into(), AlertState::Resolved)));
         assert!(t.update(&[crit], 4).is_empty());

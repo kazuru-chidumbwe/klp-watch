@@ -51,3 +51,40 @@ groups:
         annotations:
           summary: "klp-watch status has not run for 15 minutes on {{ $labels.instance }}"
           description: "Check `systemctl status klp-watch-status.timer` and the textfile directory."
+
+      # Rules for the series only `klp-watch agent` writes (eBPF tracing).
+      - alert: LivePatchEnableFailed
+        expr: increase(klp_watch_enable_failures_total[30m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A live patch failed to enable on {{ $labels.instance }}"
+          description: >-
+            klp_enable_patch returned an error, so the fix it carries is not applied. The journal of klp-watch on
+            the host has the return value; dmesg names the patch.
+
+      - alert: LivePatchTransitionForced
+        expr: increase(klp_watch_transitions_forced_total[30m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A live patch transition was forced on {{ $labels.instance }}"
+          description: >-
+            Tasks were switched to the new code without the consistency check. Check that this was intended.
+
+      - alert: KlpWatchEventsLost
+        expr: increase(klp_watch_ring_drops_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "klp-watch lost kernel events on {{ $labels.instance }}"
+          description: "The eBPF ring buffer was full; some live patch events were not recorded."
+
+      - alert: KlpWatchWithoutEbpf
+        expr: klp_watch_agent_ebpf == 0 and on (instance) klp_watch_agent_up == 1
+        for: 1h
+        labels:
+          severity: info
+        annotations:
+          summary: "klp-watch agent runs without eBPF on {{ $labels.instance }}"
+          description: "Failed enables and forced transitions are not seen; status alerts still work."

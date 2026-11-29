@@ -103,3 +103,37 @@ tests:
             exp_annotations:
               summary: "klp-watch status has not run for 15 minutes on h5"
               description: "Check `systemctl status klp-watch-status.timer` and the textfile directory."
+
+  # Agent series: one failed enable and one forced transition at minute 5.
+  - interval: 1m
+    input_series:
+      - series: 'klp_watch_enable_failures_total{instance="h6"}'
+        values: '0x4 1x20'
+      - series: 'klp_watch_transitions_forced_total{instance="h6"}'
+        values: '0x4 1x20'
+      - series: 'klp_watch_ring_drops_total{instance="h6"}'
+        values: '0x24'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LivePatchEnableFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LivePatchEnableFailed
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: h6}
+            exp_annotations:
+              summary: "A live patch failed to enable on h6"
+              description: >-
+                klp_enable_patch returned an error, so the fix it carries is not applied. The journal of klp-watch
+                on the host has the return value; dmesg names the patch.
+      - eval_time: 6m
+        alertname: LivePatchTransitionForced
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: h6}
+            exp_annotations:
+              summary: "A live patch transition was forced on h6"
+              description: >-
+                Tasks were switched to the new code without the consistency check. Check that this was intended.
+      - eval_time: 20m
+        alertname: KlpWatchEventsLost
+        exp_alerts: []

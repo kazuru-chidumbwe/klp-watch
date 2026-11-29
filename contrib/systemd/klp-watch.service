@@ -1,0 +1,30 @@
+# klp-watch agent: always-on live patch monitoring. Lines go to the journal with their priority
+# (SYSLOG_IDENTIFIER=klp-watch; alerts are "event":"alert" lines at crit, err, warning or notice), metrics to the
+# node_exporter textfile collector, and every JSON line to /var/log/klp-watch/events.jsonl (for Wazuh or Filebeat).
+# Use this unit or klp-watch-status.timer, not both: they write the same metrics file.
+[Unit]
+Description=klp-watch live patch monitoring agent
+Documentation=https://github.com/kazuru-chidumbwe/klp-watch
+After=local-fs.target
+Conflicts=klp-watch-status.timer
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom --json-log /var/log/klp-watch/events.jsonl
+SyslogIdentifier=klp-watch
+Restart=on-failure
+RestartSec=5
+LogsDirectory=klp-watch
+# eBPF kprobes need CAP_BPF and CAP_PERFMON (CAP_SYS_ADMIN before Linux 5.8); reading other tasks' patch_state and
+# kernel stacks needs CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE; CAP_SYS_RESOURCE raises the locked-memory limit.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prometheus/node-exporter
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
