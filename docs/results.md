@@ -26,6 +26,9 @@ script before the run. `check-status.sh` runs unprivileged; the agent runs as ro
 | 2026-11-29 | 5.15.0-203-generic | Ubuntu 22.04 | `scripts/check-status.sh` | 8 of 8 |
 | 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-status.sh` | 8 of 8 |
 | 2026-11-29 | 7.0.0-43-generic | Ubuntu 26.04 | `scripts/check-status.sh` | 8 of 8 |
+| 2026-11-29 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-status.sh` | 8 of 8 |
+| 2026-11-29 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
+| 2026-11-29 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-agent.sh` | 16 of 16 |
 | 2026-11-29 | 5.15.0-204-generic | Ubuntu 22.04 | `scripts/check-agent.sh` | 16 of 16 |
 | 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-agent.sh` | 16 of 16 |
 | 2026-11-29 | 7.0.0-44-generic | Ubuntu 26.04 | `scripts/check-agent.sh` | 16 of 16 |
