@@ -278,7 +278,12 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     }
 
     if let Some(t) = tracer.as_mut() {
-        drain(t.fd.get_mut(), &mut events, &mut malformed, &mut |r: &Record| out.emit(r));
+        drain(
+            t.fd.get_mut(),
+            &mut events,
+            &mut malformed,
+            &mut |r: &Record| out.emit(r),
+        );
     }
     let drops = tracer.as_ref().map_or(0, |t| t.dropped());
     out.counters.ring_drops = drops;

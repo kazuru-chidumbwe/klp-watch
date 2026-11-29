@@ -107,7 +107,12 @@ impl AlertTracker {
     pub fn update(&mut self, findings: &[Finding], wall_ns: u64) -> Vec<Record> {
         let now: BTreeMap<(String, String), Finding> = findings
             .iter()
-            .map(|f| ((f.code.to_string(), f.patch.clone().unwrap_or_default()), f.clone()))
+            .map(|f| {
+                (
+                    (f.code.to_string(), f.patch.clone().unwrap_or_default()),
+                    f.clone(),
+                )
+            })
             .collect();
         let mut out = Vec::new();
         for (key, f) in &now {
@@ -279,13 +284,31 @@ mod tests {
     #[test]
     fn transition_fires_escalates_and_resolves_once_each() {
         let mut t = AlertTracker::new();
-        let warn = finding(Severity::Warning, "in-transition", "demo", "demo is patching, for 2 s so far");
-        assert_eq!(states(&t.update(&[warn], 1)), vec![("in-transition".into(), AlertState::Firing)]);
+        let warn = finding(
+            Severity::Warning,
+            "in-transition",
+            "demo",
+            "demo is patching, for 2 s so far",
+        );
+        assert_eq!(
+            states(&t.update(&[warn], 1)),
+            vec![("in-transition".into(), AlertState::Firing)]
+        );
         // only the duration in the message changed: nothing new
-        let warn2 = finding(Severity::Warning, "in-transition", "demo", "demo is patching, for 9 s so far");
+        let warn2 = finding(
+            Severity::Warning,
+            "in-transition",
+            "demo",
+            "demo is patching, for 9 s so far",
+        );
         assert!(t.update(&[warn2], 2).is_empty());
         // stalled replaces in-transition
-        let crit = finding(Severity::Critical, "transition-stalled", "demo", "demo has been patching for 700 s");
+        let crit = finding(
+            Severity::Critical,
+            "transition-stalled",
+            "demo",
+            "demo has been patching for 700 s",
+        );
         let got = states(&t.update(std::slice::from_ref(&crit), 3));
         assert!(got.contains(&("transition-stalled".into(), AlertState::Firing)));
         assert!(got.contains(&("in-transition".into(), AlertState::Resolved)));
@@ -301,7 +324,9 @@ mod tests {
     fn failed_enable_and_forced_transition_are_alerts() {
         let a = event_alert(&klp("klp_enable_patch", Some(-22)), 7).unwrap();
         assert_eq!(record_priority(&a), prio::CRIT);
-        assert!(matches!(a, Record::Alert { ref code, state: AlertState::Event, .. } if code == "enable-failed"));
+        assert!(
+            matches!(a, Record::Alert { ref code, state: AlertState::Event, .. } if code == "enable-failed")
+        );
         assert!(event_alert(&klp("klp_enable_patch", Some(0)), 7).is_none());
         let f = event_alert(&klp("klp_force_transition", None), 7).unwrap();
         assert_eq!(record_priority(&f), prio::WARNING);
@@ -310,10 +335,22 @@ mod tests {
 
     #[test]
     fn priorities() {
-        assert_eq!(record_priority(&klp("klp_enable_patch", Some(-12))), prio::ERR);
-        assert_eq!(record_priority(&klp("klp_complete_transition", None)), prio::INFO);
-        assert_eq!(alert_priority(Severity::Critical, AlertState::Resolved), prio::NOTICE);
-        assert_eq!(alert_priority(Severity::Unknown, AlertState::Firing), prio::ERR);
+        assert_eq!(
+            record_priority(&klp("klp_enable_patch", Some(-12))),
+            prio::ERR
+        );
+        assert_eq!(
+            record_priority(&klp("klp_complete_transition", None)),
+            prio::INFO
+        );
+        assert_eq!(
+            alert_priority(Severity::Critical, AlertState::Resolved),
+            prio::NOTICE
+        );
+        assert_eq!(
+            alert_priority(Severity::Unknown, AlertState::Firing),
+            prio::ERR
+        );
     }
 
     #[test]
@@ -328,7 +365,11 @@ mod tests {
         assert!(text.contains("klp_watch_enable_failures_total 1\n"));
         assert!(text.contains("klp_watch_transitions_forced_total 1\n"));
         assert!(text.contains("klp_watch_kernel_events_total{function=\"klp_enable_patch\"} 2\n"));
-        assert!(text.contains("klp_watch_alerts_total{code=\"enable-failed\",severity=\"critical\"} 1\n"));
+        assert!(
+            text.contains(
+                "klp_watch_alerts_total{code=\"enable-failed\",severity=\"critical\"} 1\n"
+            )
+        );
         assert!(text.contains("klp_watch_agent_ebpf 1\n"));
         assert!(c.prometheus("poll").contains("klp_watch_agent_ebpf 0\n"));
     }
