@@ -4,6 +4,7 @@
 
 pub mod clock;
 pub mod record;
+pub mod status;
 pub mod sysfs;
 pub mod tasks;
 

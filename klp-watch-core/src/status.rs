@@ -1,0 +1,542 @@
+//! One-shot live patch status for `klp-watch status`: reads `/sys/kernel/livepatch`, `/sys/module` and
+//! `/proc/sys/kernel/tainted`. Needs no eBPF and no root, so it runs from cron, a monitoring agent's
+//! check command or a node exporter textfile job.
+//!
+//! The result has a severity with the exit codes monitoring checks use (0 OK, 1 WARNING, 2 CRITICAL,
+//! 3 UNKNOWN), a list of findings, and the state of every patch.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+};
+
+use serde::Serialize;
+
+/// Severity of a finding and of the whole report, ordered so that the worst wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Ok = 0,
+    Warning = 1,
+    Critical = 2,
+    Unknown = 3,
+}
+
+impl Severity {
+    pub fn exit_code(self) -> i32 {
+        self as i32
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Severity::Ok => "OK",
+            Severity::Warning => "WARNING",
+            Severity::Critical => "CRITICAL",
+            Severity::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+/// One object a patch changes: `vmlinux` or a module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Object {
+    pub name: String,
+    /// `patched` exists from Linux 6.1; None before.
+    pub patched: Option<bool>,
+    /// Number of `<function>,<sympos>` entries under the object.
+    pub functions: usize,
+}
+
+/// One patch under `/sys/kernel/livepatch`. Attributes the kernel does not have are None, never false.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Patch {
+    pub name: String,
+    pub enabled: Option<bool>,
+    pub transition: Option<bool>,
+    /// `replace` exists from Linux 6.11.
+    pub replace: Option<bool>,
+    /// `stack_order` exists from Linux 6.14.
+    pub stack_order: Option<u32>,
+    pub objects: Vec<Object>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    pub severity: Severity,
+    /// Stable identifier for alert rules: in-transition, transition-stalled, disabled,
+    /// module-without-patch, unreadable.
+    pub code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub patch: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Report {
+    pub schema: u32,
+    pub status: Severity,
+    pub kernel: String,
+    /// Kernel taint bit 15 (K): a live patch was applied since boot. Sticky until reboot.
+    pub tainted_livepatch: Option<bool>,
+    /// False when `/sys/kernel/livepatch` does not exist (no live patch support, or none loaded yet).
+    pub livepatch_sysfs: bool,
+    pub patches: Vec<Patch>,
+    /// Modules whose `/sys/module/<name>/taint` holds K, that is live patch modules, loaded now.
+    pub livepatch_modules: Vec<String>,
+    pub findings: Vec<Finding>,
+}
+
+fn flag(p: &Path) -> Option<bool> {
+    match fs::read_to_string(p).ok()?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn number(p: &Path) -> Option<u32> {
+    fs::read_to_string(p).ok()?.trim().parse().ok()
+}
+
+fn subdirs(p: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let mut v: Vec<_> = fs::read_dir(p)
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().is_dir())
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Every patch under `root` (normally `/sys/kernel/livepatch`), sorted by name. Err when the directory
+/// exists but cannot be read; Ok(None) when it does not exist.
+pub fn read_patches(root: &Path) -> Result<Option<Vec<Patch>>, String> {
+    if !root.exists() {
+        return Ok(None);
+    }
+    fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    let mut out = Vec::new();
+    for (name, dir) in subdirs(root) {
+        let objects = subdirs(&dir)
+            .into_iter()
+            .map(|(oname, odir)| Object {
+                name: oname,
+                patched: flag(&odir.join("patched")),
+                functions: subdirs(&odir).len(),
+            })
+            .collect();
+        out.push(Patch {
+            name,
+            enabled: flag(&dir.join("enabled")),
+            transition: flag(&dir.join("transition")),
+            replace: flag(&dir.join("replace")),
+            stack_order: number(&dir.join("stack_order")),
+            objects,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// Loaded modules that carry taint K (live patch modules), from `root` (normally `/sys/module`).
+pub fn livepatch_modules(root: &Path) -> Vec<String> {
+    subdirs(root)
+        .into_iter()
+        .filter(|(_, dir)| {
+            fs::read_to_string(dir.join("taint"))
+                .map(|t| t.contains('K'))
+                .unwrap_or(false)
+        })
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Kernel taint bit 15 from `/proc/sys/kernel/tainted`.
+pub fn tainted_livepatch(path: &Path) -> Option<bool> {
+    let v: u64 = fs::read_to_string(path).ok()?.trim().parse().ok()?;
+    Some(v & (1 << 15) != 0)
+}
+
+/// When each patch now in transition was first seen in transition (seconds since the epoch). Patches no
+/// longer in transition are dropped, so a later transition of the same patch starts a new clock.
+pub fn transition_since(
+    previous: &BTreeMap<String, u64>,
+    patches: &[Patch],
+    now: u64,
+) -> BTreeMap<String, u64> {
+    patches
+        .iter()
+        .filter(|p| p.transition == Some(true))
+        .map(|p| (p.name.clone(), *previous.get(&p.name).unwrap_or(&now)))
+        .collect()
+}
+
+/// The transition clock kept between runs (a small JSON object, patch name to seconds). A missing or
+/// unreadable file is an empty clock.
+pub fn load_state(path: &Path) -> BTreeMap<String, u64> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// Write the clock atomically (temporary file, then rename).
+pub fn save_state(path: &Path, state: &BTreeMap<String, u64>) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, serde_json::to_string(state).unwrap_or_default())?;
+    fs::rename(tmp, path)
+}
+
+/// Inputs to [`evaluate`] that come from the host.
+pub struct Inputs {
+    pub kernel: String,
+    pub tainted_livepatch: Option<bool>,
+    pub patches: Result<Option<Vec<Patch>>, String>,
+    pub livepatch_modules: Vec<String>,
+    /// From [`transition_since`]; empty when no state is kept, then a transition is only a warning.
+    pub transition_since: BTreeMap<String, u64>,
+    pub now: u64,
+    /// A transition older than this many seconds is critical.
+    pub stall_after: u64,
+}
+
+pub fn evaluate(i: Inputs) -> Report {
+    let mut findings = Vec::new();
+    let (patches, sysfs) = match i.patches {
+        Ok(Some(p)) => (p, true),
+        Ok(None) => (Vec::new(), false),
+        Err(e) => {
+            findings.push(Finding {
+                severity: Severity::Unknown,
+                code: "unreadable",
+                patch: None,
+                message: format!("cannot read live patch state: {e}"),
+            });
+            (Vec::new(), true)
+        }
+    };
+    for p in &patches {
+        if p.transition == Some(true) {
+            let target = if p.enabled == Some(false) { "unpatching" } else { "patching" };
+            match i.transition_since.get(&p.name) {
+                Some(&since) if i.now.saturating_sub(since) >= i.stall_after => findings.push(Finding {
+                    severity: Severity::Critical,
+                    code: "transition-stalled",
+                    patch: Some(p.name.clone()),
+                    message: format!(
+                        "{} has been {target} for {} s (limit {} s); some tasks have not switched",
+                        p.name,
+                        i.now.saturating_sub(since),
+                        i.stall_after
+                    ),
+                }),
+                Some(&since) => findings.push(Finding {
+                    severity: Severity::Warning,
+                    code: "in-transition",
+                    patch: Some(p.name.clone()),
+                    message: format!("{} is {target}, for {} s so far", p.name, i.now.saturating_sub(since)),
+                }),
+                None => findings.push(Finding {
+                    severity: Severity::Warning,
+                    code: "in-transition",
+                    patch: Some(p.name.clone()),
+                    message: format!("{} is {target}", p.name),
+                }),
+            }
+        } else if p.enabled == Some(false) {
+            findings.push(Finding {
+                severity: Severity::Warning,
+                code: "disabled",
+                patch: Some(p.name.clone()),
+                message: format!("{} is loaded but disabled", p.name),
+            });
+        }
+    }
+    // A patch directory is named after its module. A live patch module with no patch directory was
+    // disabled or replaced by a cumulative patch and never unloaded: its fixes are not in effect.
+    for m in &i.livepatch_modules {
+        if !patches.iter().any(|p| &p.name == m) {
+            findings.push(Finding {
+                severity: Severity::Warning,
+                code: "module-without-patch",
+                patch: Some(m.clone()),
+                message: format!(
+                    "live patch module {m} is loaded but has no active patch (disabled or replaced, not unloaded)"
+                ),
+            });
+        }
+    }
+    let status = findings.iter().map(|f| f.severity).max().unwrap_or(Severity::Ok);
+    Report {
+        schema: 1,
+        status,
+        kernel: i.kernel,
+        tainted_livepatch: i.tainted_livepatch,
+        livepatch_sysfs: sysfs,
+        patches,
+        livepatch_modules: i.livepatch_modules,
+        findings,
+    }
+}
+
+impl Report {
+    fn counts(&self) -> (usize, usize, usize) {
+        let enabled = self.patches.iter().filter(|p| p.enabled == Some(true)).count();
+        let transition = self.patches.iter().filter(|p| p.transition == Some(true)).count();
+        let orphans = self
+            .findings
+            .iter()
+            .filter(|f| f.code == "module-without-patch")
+            .count();
+        (enabled, transition, orphans)
+    }
+
+    /// One line for Nagios, Icinga or Zabbix checks, with performance data after the bar.
+    pub fn nagios_line(&self) -> String {
+        let (enabled, transition, orphans) = self.counts();
+        let summary = if self.findings.is_empty() {
+            match self.patches.len() {
+                0 => "no live patches loaded".to_string(),
+                n => format!("{n} live patch(es), {enabled} enabled"),
+            }
+        } else {
+            self.findings
+                .iter()
+                .filter(|f| f.severity == self.status)
+                .map(|f| f.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        format!(
+            "LIVEPATCH {} - {summary} | patches={} enabled={enabled} transition={transition} orphan_modules={orphans}",
+            self.status.label(),
+            self.patches.len()
+        )
+    }
+
+    /// A short report for a person at a terminal.
+    pub fn text(&self) -> String {
+        let mut s = format!("{}  kernel {}\n", self.nagios_line().split(" | ").next().unwrap_or(""), self.kernel);
+        if !self.livepatch_sysfs {
+            s.push_str("  /sys/kernel/livepatch is absent (no live patch support, or none loaded since boot)\n");
+        }
+        for p in &self.patches {
+            let yn = |v: Option<bool>| match v {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "-",
+            };
+            s.push_str(&format!(
+                "  patch {}: enabled {}, in transition {}, replace {}",
+                p.name,
+                yn(p.enabled),
+                yn(p.transition),
+                yn(p.replace)
+            ));
+            if let Some(o) = p.stack_order {
+                s.push_str(&format!(", stack order {o}"));
+            }
+            s.push('\n');
+            for o in &p.objects {
+                s.push_str(&format!(
+                    "    {}: {} function(s), patched {}\n",
+                    o.name,
+                    o.functions,
+                    yn(o.patched)
+                ));
+            }
+        }
+        for f in &self.findings {
+            s.push_str(&format!("  {}: {}\n", f.severity.label(), f.message));
+        }
+        if self.tainted_livepatch == Some(true) {
+            s.push_str("  kernel taint K is set: a live patch was applied since boot\n");
+        }
+        s
+    }
+
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Build a sysfs tree from a capture (`capture.sh` format): `D <mode> <path>` for a directory and
+    /// `F <mode> <path> = <value>|` for a readable file. Paths are rebased under `root`.
+    fn from_capture(root: &Path, capture: &str) {
+        for line in capture.lines() {
+            let mut parts = line.splitn(3, ' ');
+            let (kind, _mode, rest) = (parts.next(), parts.next(), parts.next().unwrap_or(""));
+            let rel = |p: &str| root.join(p.trim_start_matches("/sys/kernel/livepatch/").trim_start_matches('/'));
+            match kind {
+                Some("D") => fs::create_dir_all(rel(rest)).unwrap(),
+                Some("F") => {
+                    if let Some((path, value)) = rest.split_once(" = ") {
+                        let p = rel(path);
+                        fs::create_dir_all(p.parent().unwrap()).unwrap();
+                        fs::write(p, format!("{}\n", value.trim_end_matches('|'))).unwrap();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn module(root: &Path, name: &str, taint: &str) {
+        let d = root.join(name);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("taint"), format!("{taint}\n")).unwrap();
+    }
+
+    fn inputs(patches: Result<Option<Vec<Patch>>, String>, modules: Vec<String>) -> Inputs {
+        Inputs {
+            kernel: "test".into(),
+            tainted_livepatch: Some(true),
+            patches,
+            livepatch_modules: modules,
+            transition_since: BTreeMap::new(),
+            now: 1_000,
+            stall_after: 600,
+        }
+    }
+
+    // Linux 6.12 (Debian 13), state B of the 28 Nov captures: the sample patch settled, the callbacks
+    // demo patch held mid-transition by a busy module.
+    const TRIXIE_B: &str = include_str!("../tests/fixtures/trixie-6.12-B.txt");
+    // Linux 5.15 (Ubuntu 22.04): no `patched` and no `replace` attributes.
+    const JAMMY_B: &str = include_str!("../tests/fixtures/jammy-5.15-B.txt");
+    // Linux 7.0: adds `stack_order`.
+    const RESOLUTE_B: &str = include_str!("../tests/fixtures/resolute-7.0-B.txt");
+    // Linux 6.12, state F: the sample patch disabled, its module still loaded.
+    const TRIXIE_F: &str = include_str!("../tests/fixtures/trixie-6.12-F.txt");
+
+    #[test]
+    fn absent_sysfs_is_ok() {
+        let r = evaluate(inputs(read_patches(Path::new("/nonexistent/livepatch")), vec![]));
+        assert_eq!(r.status, Severity::Ok);
+        assert!(!r.livepatch_sysfs);
+        assert!(r.nagios_line().starts_with("LIVEPATCH OK - no live patches loaded"));
+    }
+
+    #[test]
+    fn kernel_6_12_mid_transition() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), TRIXIE_B);
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        let demo = patches.iter().find(|p| p.name == "test_klp_callbacks_demo").unwrap();
+        assert_eq!(demo.transition, Some(true));
+        assert_eq!(demo.replace, Some(false));
+        assert_eq!(demo.stack_order, None);
+        let busy = demo.objects.iter().find(|o| o.name == "test_klp_callbacks_busy").unwrap();
+        assert_eq!((busy.patched, busy.functions), (Some(true), 1));
+        let mods = vec!["livepatch_sample".to_string(), "test_klp_callbacks_demo".to_string()];
+        let r = evaluate(inputs(Ok(Some(patches)), mods));
+        assert_eq!(r.status, Severity::Warning);
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.findings[0].code, "in-transition");
+    }
+
+    #[test]
+    fn stall_is_critical_after_the_limit() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), TRIXIE_B);
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        let first = transition_since(&BTreeMap::new(), &patches, 100);
+        assert_eq!(first.get("test_klp_callbacks_demo"), Some(&100));
+        assert!(!first.contains_key("livepatch_sample"));
+        let later = transition_since(&first, &patches, 900);
+        assert_eq!(later.get("test_klp_callbacks_demo"), Some(&100), "the first sighting is kept");
+        let mut i = inputs(Ok(Some(patches)), vec![]);
+        i.transition_since = later;
+        i.now = 900;
+        let r = evaluate(i);
+        assert_eq!(r.status, Severity::Critical);
+        assert_eq!(r.findings[0].code, "transition-stalled");
+        assert_eq!(r.status.exit_code(), 2);
+    }
+
+    #[test]
+    fn kernel_5_15_has_no_patched_or_replace() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), JAMMY_B);
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        assert!(!patches.is_empty());
+        for p in &patches {
+            assert_eq!(p.replace, None);
+            assert!(p.objects.iter().all(|o| o.patched.is_none()));
+        }
+    }
+
+    #[test]
+    fn kernel_7_0_reports_stack_order() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), RESOLUTE_B);
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        assert!(patches.iter().all(|p| p.stack_order.is_some()));
+    }
+
+    #[test]
+    fn disabled_patch_with_module_loaded_is_a_warning() {
+        let sys = tempfile::tempdir().unwrap();
+        let lp = sys.path().join("livepatch");
+        let modules = sys.path().join("module");
+        fs::create_dir_all(&lp).unwrap();
+        from_capture(&lp, TRIXIE_F);
+        module(&modules, "livepatch_sample", "OEK");
+        module(&modules, "test_klp_callbacks_demo", "OEK");
+        module(&modules, "ext4", "");
+        let mods = livepatch_modules(&modules);
+        assert_eq!(mods, vec!["livepatch_sample", "test_klp_callbacks_demo"]);
+        let r = evaluate(inputs(read_patches(&lp), mods));
+        assert_eq!(r.status, Severity::Warning);
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.findings[0].code, "module-without-patch");
+        assert_eq!(r.findings[0].patch.as_deref(), Some("livepatch_sample"));
+        assert!(r.nagios_line().contains("orphan_modules=1"));
+    }
+
+    #[test]
+    fn unreadable_is_unknown() {
+        let r = evaluate(inputs(Err("permission denied".into()), vec![]));
+        assert_eq!(r.status, Severity::Unknown);
+        assert_eq!(r.status.exit_code(), 3);
+    }
+
+    #[test]
+    fn json_has_schema_and_lowercase_status() {
+        let r = evaluate(inputs(Ok(Some(vec![])), vec![]));
+        let v: serde_json::Value = serde_json::from_str(&r.json()).unwrap();
+        assert_eq!(v["schema"], 1);
+        assert_eq!(v["status"], "ok");
+    }
+
+    #[test]
+    fn state_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("run/klp-watch/status-state.json");
+        assert!(load_state(&p).is_empty());
+        let mut m = BTreeMap::new();
+        m.insert("demo".to_string(), 42u64);
+        save_state(&p, &m).unwrap();
+        assert_eq!(load_state(&p), m);
+    }
+
+    #[test]
+    fn taint_bit_15() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("tainted");
+        fs::write(&p, "32768\n").unwrap();
+        assert_eq!(tainted_livepatch(&p), Some(true));
+        fs::write(&p, "4096\n").unwrap();
+        assert_eq!(tainted_livepatch(&p), Some(false));
+    }
+}

@@ -1,0 +1,20 @@
+D 755 /sys/kernel/livepatch/livepatch_sample
+F 644 /sys/kernel/livepatch/livepatch_sample/enabled = 1|
+F 200 /sys/kernel/livepatch/livepatch_sample/force ! Permission denied
+F 444 /sys/kernel/livepatch/livepatch_sample/replace = 0|
+F 444 /sys/kernel/livepatch/livepatch_sample/transition = 0|
+D 755 /sys/kernel/livepatch/livepatch_sample/vmlinux
+D 755 /sys/kernel/livepatch/livepatch_sample/vmlinux/cmdline_proc_show,1
+F 444 /sys/kernel/livepatch/livepatch_sample/vmlinux/patched = 1|
+D 755 /sys/kernel/livepatch/test_klp_callbacks_demo
+F 644 /sys/kernel/livepatch/test_klp_callbacks_demo/enabled = 1|
+F 200 /sys/kernel/livepatch/test_klp_callbacks_demo/force ! Permission denied
+F 444 /sys/kernel/livepatch/test_klp_callbacks_demo/replace = 0|
+D 755 /sys/kernel/livepatch/test_klp_callbacks_demo/test_klp_callbacks_busy
+D 755 /sys/kernel/livepatch/test_klp_callbacks_demo/test_klp_callbacks_busy/busymod_work_func,1
+F 444 /sys/kernel/livepatch/test_klp_callbacks_demo/test_klp_callbacks_busy/patched = 1|
+D 755 /sys/kernel/livepatch/test_klp_callbacks_demo/test_klp_callbacks_mod
+F 444 /sys/kernel/livepatch/test_klp_callbacks_demo/test_klp_callbacks_mod/patched = 0|
+F 444 /sys/kernel/livepatch/test_klp_callbacks_demo/transition = 1|
+D 755 /sys/kernel/livepatch/test_klp_callbacks_demo/vmlinux
+F 444 /sys/kernel/livepatch/test_klp_callbacks_demo/vmlinux/patched = 1|

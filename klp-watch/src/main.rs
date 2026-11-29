@@ -15,6 +15,8 @@ use klp_watch_core::{
     tasks::{self, BlockTracker},
 };
 use log::{debug, warn};
+
+mod status_cmd;
 use tokio::{
     io::unix::AsyncFd,
     signal::unix::{SignalKind, signal},
@@ -27,6 +29,7 @@ const USAGE: &str = "\
 klp-watch: trace Linux livepatch transitions as JSON lines (needs root).
 
 Usage: klp-watch [--poll-ms N] [--blocked-after-ms N] [--stacks]
+       klp-watch status [--json | --nagios] ...   one-shot report, no root (see klp-watch status --help)
 
   --poll-ms N           how often to read sysfs and task states (default 1000)
   --blocked-after-ms N  report blocking tasks once a transition has run this long (default 2000)
@@ -120,6 +123,15 @@ fn drain(ring: &mut RingBuf<MapData>, events: &mut u64, malformed: &mut u64) {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("status") {
+        // Monitoring checks read the exit status, so an argument error is UNKNOWN (3), not 1.
+        let code = status_cmd::run(&args[1..]).unwrap_or_else(|e| {
+            eprintln!("klp-watch status: {e}");
+            3
+        });
+        std::process::exit(code);
+    }
     let Some(opts) = parse_args()? else {
         return Ok(());
     };

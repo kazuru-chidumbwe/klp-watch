@@ -1,0 +1,98 @@
+//! `klp-watch status`: one-shot live patch status with monitoring exit codes. No eBPF, no root.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context as _, anyhow};
+use klp_watch_core::status::{self, Inputs};
+
+pub const USAGE: &str = "\
+klp-watch status: report live patch state once and exit (no root, no eBPF).
+
+Usage: klp-watch status [--json | --nagios] [--stall-after SECS] [--state FILE | --no-state]
+
+  --json             one JSON object (schema 1) instead of text
+  --nagios           one line with performance data, for Nagios, Icinga or Zabbix checks
+  --stall-after SECS a transition seen for longer than this is CRITICAL (default 600)
+  --state FILE       where the transition clock is kept between runs
+                     (default /run/klp-watch/status-state.json; without it a transition is only a WARNING)
+  --no-state         keep no clock
+
+Exit status: 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN.";
+
+enum Format {
+    Text,
+    Json,
+    Nagios,
+}
+
+/// Run the command and return the exit status.
+pub fn run(args: &[String]) -> anyhow::Result<i32> {
+    let mut format = Format::Text;
+    let mut state = Some(PathBuf::from("/run/klp-watch/status-state.json"));
+    let mut stall_after = 600u64;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => format = Format::Json,
+            "--nagios" => format = Format::Nagios,
+            "--no-state" => state = None,
+            "--state" => {
+                state = Some(PathBuf::from(
+                    it.next().ok_or_else(|| anyhow!("--state needs a file"))?,
+                ))
+            }
+            "--stall-after" => {
+                let v = it.next().ok_or_else(|| anyhow!("--stall-after needs a value"))?;
+                stall_after = v
+                    .parse()
+                    .with_context(|| format!("--stall-after: not a number: {v}"))?;
+            }
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                return Ok(0);
+            }
+            other => return Err(anyhow!("unknown argument {other}\n\n{USAGE}")),
+        }
+    }
+
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let patches = status::read_patches(Path::new("/sys/kernel/livepatch"));
+    let since = match (&state, &patches) {
+        (Some(path), Ok(Some(list))) => {
+            let next = status::transition_since(&status::load_state(path), list, now);
+            // Not fatal: without a writable state file a transition is reported as a warning only.
+            if let Err(e) = status::save_state(path, &next) {
+                log::debug!("state file {}: {e}", path.display());
+                BTreeMap::new()
+            } else {
+                next
+            }
+        }
+        _ => BTreeMap::new(),
+    };
+    let report = status::evaluate(Inputs {
+        kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        tainted_livepatch: status::tainted_livepatch(Path::new("/proc/sys/kernel/tainted")),
+        patches,
+        livepatch_modules: status::livepatch_modules(Path::new("/sys/module")),
+        transition_since: since,
+        now,
+        stall_after,
+    });
+    match format {
+        Format::Text => print!("{}", report.text()),
+        Format::Json => println!("{}", report.json()),
+        Format::Nagios => println!("{}", report.nagios_line()),
+    }
+    Ok(report.status.exit_code())
+}
