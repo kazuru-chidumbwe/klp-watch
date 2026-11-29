@@ -14,6 +14,7 @@ use anyhow::{Context as _, anyhow};
 use klp_watch_core::{
     agent::{self, AlertState, AlertTracker, Counters},
     clock,
+    notify::{self, Alert as NotifyAlert, Notifier, Policy, Target},
     record::{self, Record},
     status::{self, Inputs, Severity},
     sysfs::Snapshot,
@@ -40,6 +41,17 @@ Usage: klp-watch agent [--status-every SECS] [--stall-after SECS] [--textfile FI
   --no-ebpf            poll sysfs only
   --no-priority        no <N> journald priority prefix on stdout lines
 
+Notifications (sent with curl and sendmail, off the main loop):
+  --webhook-file FILE  targets, one per line: `generic URL`, `slack URL` or `teams URL` (a bare URL is generic).
+                       URLs carry secrets, so they are read from a file and never logged; under systemd use
+                       LoadCredential= and pass ${CREDENTIALS_DIRECTORY}/webhooks
+  --mail-to ADDR       mail alerts to ADDR (repeatable), through sendmail -t
+  --sendmail PATH      sendmail program (default /usr/sbin/sendmail)
+  --curl PATH          curl program (default curl)
+  --notify-min LEVEL   warning or critical (default warning)
+  --notify-cooldown S  a repeated event of the same kind is sent again only after S seconds (default 600)
+  --notify-max-per-hour N  cap on notifications an hour (default 30); the next one says how many were held back
+
 Every line is one JSON object. Alerts are lines with \"event\":\"alert\" and a state of firing, resolved or event.
 Stop with SIGTERM.";
 
@@ -53,6 +65,11 @@ struct Options {
     stacks: bool,
     ebpf: bool,
     priority: bool,
+    webhook_file: Option<PathBuf>,
+    mail_to: Vec<String>,
+    sendmail: PathBuf,
+    curl: PathBuf,
+    policy: Policy,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
@@ -66,6 +83,11 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
         stacks: false,
         ebpf: true,
         priority: true,
+        webhook_file: None,
+        mail_to: Vec::new(),
+        sendmail: PathBuf::from("/usr/sbin/sendmail"),
+        curl: PathBuf::from("curl"),
+        policy: Policy::default(),
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -88,6 +110,21 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
             "--stacks" => o.stacks = true,
             "--no-ebpf" => o.ebpf = false,
             "--no-priority" => o.priority = false,
+            "--webhook-file" => o.webhook_file = Some(PathBuf::from(value(a)?)),
+            "--mail-to" => o.mail_to.push(value(a)?),
+            "--sendmail" => o.sendmail = PathBuf::from(value(a)?),
+            "--curl" => o.curl = PathBuf::from(value(a)?),
+            "--notify-min" => {
+                o.policy.min_severity = match value(a)?.as_str() {
+                    "warning" => Severity::Warning,
+                    "critical" => Severity::Critical,
+                    v => return Err(anyhow!("--notify-min: warning or critical, not {v}")),
+                }
+            }
+            "--notify-cooldown" => o.policy.cooldown_secs = number(a, value(a)?)?,
+            "--notify-max-per-hour" => {
+                o.policy.max_per_hour = u32::try_from(number(a, value(a)?)?).unwrap_or(u32::MAX)
+            }
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(None);
@@ -98,11 +135,130 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
     Ok(Some(o))
 }
 
-/// Where the agent's lines go: stdout with a journald priority prefix, and optionally a JSON log file.
+/// Notification targets and the policy that decides what to send.
+struct Delivery {
+    notifier: Notifier,
+    targets: Vec<Target>,
+    mail_to: Vec<String>,
+    sendmail: PathBuf,
+    curl: PathBuf,
+    host: String,
+}
+
+/// A file only the agent can read, removed when dropped.
+struct PrivateFile(PathBuf);
+
+impl PrivateFile {
+    fn create(tag: &str, contents: &str) -> std::io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt;
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("klp-watch-{}-{n}-{tag}", std::process::id()));
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&p)?;
+        f.write_all(contents.as_bytes())?;
+        Ok(Self(p))
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Quote a value for a curl config file.
+fn curl_quote(v: &str) -> String {
+    format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// POST `body` to the target with curl. The URL and the body go in private files, never on the command line.
+fn post(curl: &Path, url: &str, body: &str) -> Result<(), String> {
+    let data = PrivateFile::create("body", body).map_err(|e| format!("temporary file: {e}"))?;
+    let config = format!(
+        "url = {}\nheader = \"Content-Type: application/json\"\ndata-binary = {}\nmax-time = 15\nsilent\nshow-error\nfail\n",
+        curl_quote(url),
+        curl_quote(&format!("@{}", data.0.display()))
+    );
+    let cfg = PrivateFile::create("curl", &config).map_err(|e| format!("temporary file: {e}"))?;
+    let out = std::process::Command::new(curl)
+        .arg("--config")
+        .arg(&cfg.0)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("run {}: {e}", curl.display()))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        // curl's own message names the failure (status code, timeout); it does not print the URL's path.
+        Err(format!(
+            "curl exit {}: {}",
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stderr).trim().replace(url, "<url>")
+        ))
+    }
+}
+
+fn mail(sendmail: &Path, message: &str) -> Result<(), String> {
+    let mut child = std::process::Command::new(sendmail)
+        .arg("-t")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("run {}: {e}", sendmail.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(message.as_bytes())
+            .map_err(|e| format!("write to sendmail: {e}"))?;
+    }
+    let status = child.wait().map_err(|e| format!("wait for sendmail: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("sendmail exit {}", status.code().unwrap_or(-1)))
+    }
+}
+
+impl Delivery {
+    /// Send one alert to every target, each on its own thread so a slow endpoint never holds the agent up.
+    /// Failures are logged with the target's kind and position, never its URL.
+    fn send(&mut self, r: &Record) {
+        let Some(alert) = NotifyAlert::from_record(r) else {
+            return;
+        };
+        let Some(s) = self.notifier.decide(&alert, now_secs()) else {
+            return;
+        };
+        for (i, t) in self.targets.iter().enumerate() {
+            let (curl, url, body) = (self.curl.clone(), t.url().to_string(), notify::webhook_body(t, &s, &self.host));
+            let label = format!("{} target {}", t.kind(), i + 1);
+            std::thread::spawn(move || {
+                if let Err(e) = post(&curl, &url, &body) {
+                    eprintln!("<4>klp-watch: notify {label} failed: {e}");
+                }
+            });
+        }
+        if !self.mail_to.is_empty() {
+            let (sendmail, message) = (self.sendmail.clone(), notify::mail_message(&self.mail_to, &s, &self.host));
+            std::thread::spawn(move || {
+                if let Err(e) = mail(&sendmail, &message) {
+                    eprintln!("<4>klp-watch: notify mail failed: {e}");
+                }
+            });
+        }
+    }
+}
+
+/// Where the agent's lines go: stdout with a journald priority prefix, optionally a JSON log file, and the
+/// notification targets.
 struct Output {
     priority: bool,
     log: Option<std::fs::File>,
     counters: Counters,
+    delivery: Option<Delivery>,
 }
 
 impl Output {
@@ -120,6 +276,9 @@ impl Output {
         }
         if let Some(f) = self.log.as_mut() {
             let _ = writeln!(f, "{line}");
+        }
+        if let Some(d) = self.delivery.as_mut() {
+            d.send(r);
         }
         // A kernel event that is an alert by itself gets its own alert line right after it.
         if let Some(alert) = agent::event_alert(r, wall_now()) {
@@ -183,10 +342,29 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         ),
         None => None,
     };
+    let targets = match &o.webhook_file {
+        Some(p) => notify::parse_targets(
+            &std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?,
+        )
+        .map_err(|e| anyhow!("{}: {e}", p.display()))?,
+        None => Vec::new(),
+    };
+    let delivery = (!targets.is_empty() || !o.mail_to.is_empty()).then(|| Delivery {
+        notifier: Notifier::new(o.policy.clone()),
+        targets,
+        mail_to: o.mail_to.clone(),
+        sendmail: o.sendmail.clone(),
+        curl: o.curl.clone(),
+        host: std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+    });
     let mut out = Output {
         priority: o.priority,
         log,
         counters: Counters::default(),
+        delivery,
     };
 
     let mut probes = Vec::new();
