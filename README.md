@@ -22,6 +22,26 @@ It is written in Rust with [Aya](https://aya-rs.dev).
 License: MIT or Apache-2.0 for user space; the eBPF program is dual MIT/GPL. See
 [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE) and [`LICENSE-GPL2`](LICENSE-GPL2).
 
+## With or without eBPF
+
+eBPF is optional. `klp-watch status` never uses it, and `klp-watch agent --no-ebpf` (or an agent on a host where eBPF
+is not allowed) polls sysfs and `/proc` instead. What each setup sees:
+
+| | `status` (no root) | `agent --no-ebpf` | `agent` with eBPF |
+| --- | --- | --- | --- |
+| Patches loaded, enabled, in transition | yes | yes | yes |
+| A stalled transition, with its duration | yes | yes | yes |
+| A live patch module left loaded without its patch | yes | yes | yes |
+| The threads holding a transition up, with their kernel stacks | no | yes | yes |
+| A patch that failed to enable (it never appears in sysfs) | no | no | yes |
+| A forced transition | no | no | yes |
+| When each transition step happened | no | to the poll interval | yes, from the kernel's clock |
+
+eBPF adds the events that leave no trace in sysfs, and exact timing without polling. The programs only read
+arguments and return values of nine live patch functions; they never change kernel state, and the kernel verifies
+them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
+the first three rows still works there.
+
 ## Build
 
 Needs Linux 5.8 or later with `CONFIG_LIVEPATCH`, Rust stable and nightly (with `rust-src`), and
@@ -233,6 +253,7 @@ against your kernel's headers.
 | `scripts/smoke-blocked.sh` | a transition held open: the blocking kworker is named, the release reported, the transition completes |
 | `scripts/check-status.sh` | `status` exit codes through no patch, settled, mid-transition, past the stall limit, released, disabled with its module loaded, cleaned up |
 | `scripts/check-agent.sh` | agent alerts and journal priorities, metrics and the JSON log, including a forced transition and a failed enable (run on a fresh boot) |
+| `scripts/check-noebpf.sh` | the agent with `--no-ebpf`: no kernel events, but status alerts, blocking tasks with stacks, and the eBPF metric at 0 |
 | `scripts/check-notify.sh` | webhook (generic, Slack, Teams) and mail delivery against a local receiver and a fake sendmail; no webhook URL in any output |
 
 Tested kernels: [`docs/results.md`](docs/results.md). Oracle Ksplice does not use the kernel's live patch

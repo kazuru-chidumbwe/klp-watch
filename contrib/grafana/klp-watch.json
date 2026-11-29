@@ -94,9 +94,9 @@
       "gridPos": { "x": 0, "y": 5, "w": 16, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
-        { "refId": "A", "expr": "klp_watch_patch_enabled{instance=~\"$instance\"}", "format": "table", "instant": true },
-        { "refId": "B", "expr": "klp_watch_patch_transition{instance=~\"$instance\"}", "format": "table", "instant": true },
-        { "refId": "C", "expr": "klp_watch_patch_replace{instance=~\"$instance\"}", "format": "table", "instant": true }
+        { "refId": "A", "expr": "max by (instance, patch) (klp_watch_patch_enabled{instance=~\"$instance\"})", "format": "table", "instant": true },
+        { "refId": "B", "expr": "max by (instance, patch) (klp_watch_patch_transition{instance=~\"$instance\"})", "format": "table", "instant": true },
+        { "refId": "C", "expr": "max by (instance, patch) (klp_watch_patch_replace{instance=~\"$instance\"})", "format": "table", "instant": true }
       ],
       "transformations": [
         { "id": "merge", "options": {} },
