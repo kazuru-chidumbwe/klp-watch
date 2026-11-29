@@ -14,6 +14,9 @@ Three ways to use it:
 
 It is written in Rust with [Aya](https://aya-rs.dev).
 
+How a live patch transition works, what holds one up, and how klp-watch watches it:
+[Watching Linux live patch transitions with eBPF](https://kazuru.hashnode.dev/watching-linux-live-patch-transitions-with-ebpf).
+
 License: MIT or Apache-2.0 for user space; the eBPF program is dual MIT/GPL. See
 [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE) and [`LICENSE-GPL2`](LICENSE-GPL2).
 
