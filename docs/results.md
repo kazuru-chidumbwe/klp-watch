@@ -15,5 +15,26 @@ throwaway KVM guest with the modules built from the matching kernel tag on git.k
 | 2026-11-28 | 7.0.0-43-generic | Ubuntu 26.04 | 9 of 9 | `scripts/smoke.sh` with `livepatch-sample` | enable: start to complete 900.9 ms; disable: 1.3 ms; sysfs agrees |
 | 2026-11-28 | 7.0.0-43-generic | Ubuntu 26.04 | 9 of 9 | `scripts/smoke-blocked.sh` with the selftest callback modules | held 6.6 s by kworker/1:2+events (wchan msleep); 7 completion attempts; released and completed |
 
+
+## v0.2 (branch `v0.2-agent`): status, agent and notifications
+
+Each script below ran in a throwaway KVM guest as written in `scripts/`, with the expected results fixed in the
+script before the run. `check-status.sh` runs unprivileged; the agent runs as root.
+
+| Date | Kernel | Distribution | Test | Result |
+| --- | --- | --- | --- | --- |
+| 2026-11-29 | 5.15.0-203-generic | Ubuntu 22.04 | `scripts/check-status.sh` | 8 of 8 |
+| 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-status.sh` | 8 of 8 |
+| 2026-11-29 | 7.0.0-43-generic | Ubuntu 26.04 | `scripts/check-status.sh` | 8 of 8 |
+| 2026-11-29 | 5.15.0-204-generic | Ubuntu 22.04 | `scripts/check-agent.sh` | 16 of 16 |
+| 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-agent.sh` | 16 of 16 |
+| 2026-11-29 | 7.0.0-44-generic | Ubuntu 26.04 | `scripts/check-agent.sh` | 16 of 16 |
+| 2026-11-29 | 5.15.0-204-generic | Ubuntu 22.04 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
+| 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
+| 2026-11-29 | 7.0.0-44-generic | Ubuntu 26.04 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
+
+On Linux 5.15, forcing one transition marks every loaded patch as forced, so their modules can no longer be
+unloaded; `check-agent.sh` therefore removes the sample patch before it forces a transition.
+
 Oracle Ksplice does not use the kernel's livepatch interface: on Oracle Linux 9.8 with Ksplice updates applied,
 `/sys/kernel/livepatch` stays empty, so klp-watch does not see Ksplice updates.

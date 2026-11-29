@@ -1,34 +1,139 @@
 # klp-watch
 
-klp-watch traces Linux kernel livepatch transitions with eBPF and prints one JSON line per event:
-when a patch is enabled and what `klp_enable_patch` returned, which way a transition goes, when it
-starts, how often the kernel retries it, and when it completes, is reversed, cancelled or forced.
-While a transition is held up, it names the tasks holding it up and where they sleep. It only
-observes; it never changes a patch.
+> **Branch `v0.2-agent`: work in progress for v0.2.** The latest release is
+> [v0.1.0](https://github.com/kazuru-chidumbwe/klp-watch/releases/tag/v0.1.0) on `main`. This branch adds
+> `klp-watch status`, `klp-watch agent`, alerts, notifications, Prometheus rules and systemd units, all described
+> below and tested on the kernels in [`docs/results.md`](docs/results.md).
+
+klp-watch watches Linux kernel live patches. It tells you which patches are loaded and enabled, whether a patch
+finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is
+forced, stalls, or is disabled while its module stays loaded. It only observes; it never changes a patch.
+
+Three ways to use it:
+
+| Command | For | Needs |
+| --- | --- | --- |
+| `klp-watch status` | a one-shot report with monitoring exit codes, for cron, Nagios, Icinga, Zabbix or a Prometheus textfile | no root, no eBPF |
+| `klp-watch agent` | an always-on service: alerts in the journal, Prometheus metrics, webhooks (Slack, Teams, any JSON endpoint) and mail | root for eBPF; falls back to polling sysfs |
+| `klp-watch` | a trace: one JSON line per live patch event, for debugging a transition | root |
 
 It is written in Rust with [Aya](https://aya-rs.dev).
 
 License: MIT or Apache-2.0 for user space; the eBPF program is dual MIT/GPL. See
 [`LICENSE-MIT`](LICENSE-MIT), [`LICENSE-APACHE`](LICENSE-APACHE) and [`LICENSE-GPL2`](LICENSE-GPL2).
 
-## Try it
+## Build
 
-Needs Linux 5.8 or later with `CONFIG_LIVEPATCH`, root, Rust stable and nightly (with
-`rust-src`), and [bpf-linker](https://github.com/aya-rs/bpf-linker). The prebuilt binaries on its
-[releases page](https://github.com/aya-rs/bpf-linker/releases) are the easy way; `cargo install
-bpf-linker` needs a matching LLVM with `llvm-config`.
+Needs Linux 5.8 or later with `CONFIG_LIVEPATCH`, Rust stable and nightly (with `rust-src`), and
+[bpf-linker](https://github.com/aya-rs/bpf-linker). The prebuilt binaries on its
+[releases page](https://github.com/aya-rs/bpf-linker/releases) are the easy way; `cargo install bpf-linker` needs
+a matching LLVM with `llvm-config`.
 
 ```bash
 git clone https://github.com/kazuru-chidumbwe/klp-watch.git
 cd klp-watch
 cargo build --release
+```
+
+## klp-watch status
+
+Reads `/sys/kernel/livepatch`, `/sys/module` and the kernel taint, prints a report and exits with the status. It
+needs no root. Output from Ubuntu 26.04 (7.0.0-43-generic) with the kernel's selftest patch held mid-transition:
+
+```text
+$ klp-watch status --stall-after 5
+LIVEPATCH CRITICAL - test_klp_callbacks_demo has been patching for 6 s (limit 5 s); some tasks have not switched  kernel 7.0.0-43-generic
+  patch livepatch_sample: enabled yes, in transition no, replace no, stack order 1
+    vmlinux: 1 function(s), patched yes
+  patch test_klp_callbacks_demo: enabled yes, in transition yes, replace no, stack order 2
+    test_klp_callbacks_busy: 1 function(s), patched yes
+    test_klp_callbacks_mod: 0 function(s), patched no
+    vmlinux: 0 function(s), patched yes
+  CRITICAL: test_klp_callbacks_demo has been patching for 6 s (limit 5 s); some tasks have not switched
+  kernel taint K is set: a live patch was applied since boot
+```
+
+`--nagios` prints one line with performance data:
+
+```text
+LIVEPATCH WARNING - live patch module livepatch_sample is loaded but has no active patch (disabled or replaced, not unloaded) | patches=1 enabled=1 transition=0 orphan_modules=1
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 OK | no live patches, or every patch settled |
+| 1 WARNING | a patch is in transition, or a live patch module is loaded with no active patch (disabled or replaced by a cumulative patch, never unloaded) |
+| 2 CRITICAL | a transition has run longer than `--stall-after` (default 600 s) |
+| 3 UNKNOWN | the state cannot be read, or a wrong argument |
+
+The transition clock is kept between runs in `/run/klp-watch/status-state.json` (`--state FILE`, `--no-state`).
+`--json` prints one JSON object (`"schema": 1`). `--textfile FILE` also writes Prometheus metrics, atomically, for
+the node_exporter textfile collector. Attributes an older kernel does not have (`patched` before 6.1, `replace`
+before 6.11, `stack_order` before 6.14) are absent, never reported as 0.
+
+`contrib/systemd/klp-watch-status.{service,timer}` run it every minute; a CRITICAL or UNKNOWN result fails the unit,
+so any monitoring of failed systemd units alerts.
+
+## klp-watch agent
+
+An always-on service. It traces live patch events with eBPF (where eBPF is not available it polls sysfs and says
+so), checks status every `--status-every` seconds (default 15), and raises an alert once when a condition starts,
+changes severity or ends. Every line is JSON with a journald priority prefix, so the journal carries alerts at the
+right level:
+
+| Alert `code` | Severity, journal priority | When |
+| --- | --- | --- |
+| `transition-stalled` | critical, `crit` | a transition has run longer than `--stall-after` |
+| `enable-failed` | critical, `crit` | `klp_enable_patch` returned an error (the failing call itself is logged at `err`) |
+| `transition-forced` | warning, `warning` | a transition was forced |
+| `module-without-patch` | warning, `warning` | a live patch module stays loaded with no active patch |
+| `in-transition` | warning, `notice` | a patch is applying; normal, not notified |
+| `ebpf-unavailable` | warning, `warning` | the agent polls sysfs only, so failed enables and forced transitions are not seen |
+| any, `resolved` | `notice` | the condition ended |
+
+```bash
+sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom --json-log /var/log/klp-watch/events.jsonl
+```
+
+`--textfile` keeps the status metrics plus the agent's counters (`klp_watch_enable_failures_total`,
+`klp_watch_transitions_forced_total`, `klp_watch_alerts_total{code,severity}`, `klp_watch_ring_drops_total` and
+others). `--json-log` appends the plain JSON lines to a file for Wazuh, Filebeat and similar tools.
+`contrib/systemd/klp-watch.service` runs the agent hardened, with a capability bounding set.
+
+### Notifications
+
+```bash
+# /etc/klp-watch/webhooks, mode 0600: one target per line
+slack   https://hooks.slack.com/services/...
+teams   https://example.webhook.office.com/...
+generic https://alerts.example.org/klp-watch
+```
+
+`--webhook-file FILE` sends each alert to every target (Slack text, a Teams adaptive card, or a JSON object);
+`--mail-to ADDR` mails it through `sendmail -t`. Webhook URLs carry secrets, so they are read from a file, never
+passed on a command line and never logged; under systemd the drop-in
+`contrib/systemd/klp-watch.service.d/notify.conf` hands the file to the agent with `LoadCredential=`.
+Delivery uses the system's `curl` and `sendmail`, off the main loop. `--notify-min warning|critical`,
+`--notify-cooldown` (default 600 s for repeated events) and `--notify-max-per-hour` (default 30) keep it quiet. A
+resolution is sent when its alert was sent. A message as Slack receives it:
+
+```text
+[CRITICAL] host1: a live patch failed to enable: klp_enable_patch returned -22
+```
+
+### Prometheus alert rules
+
+`contrib/prometheus/klp-watch.rules.yml` holds nine rules for the metrics above (stalled transitions, a module left
+without its patch, failed enables, forced transitions, lost events, a check that stopped running, no eBPF). They
+come with `promtool` unit tests: `promtool test rules contrib/prometheus/klp-watch.rules.test.yml`.
+
+## klp-watch (trace)
+
+```bash
 sudo ./target/release/klp-watch
 ```
 
-Leave it running and load or disable a livepatch in another terminal. Stop it with Ctrl-C or
-SIGTERM.
-
-Options:
+Leave it running and load or disable a livepatch in another terminal. Stop it with Ctrl-C or SIGTERM.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -36,10 +141,8 @@ Options:
 | `--blocked-after-ms N` | 2000 | report blocking tasks once a transition has run this long |
 | `--stacks` | off | add each blocking task's kernel stack |
 
-## Output
-
-Every line is a JSON object with an `event` field. `livepatch-sample` loaded and settled on Ubuntu
-24.04 (6.8.0-147-generic), from a `scripts/smoke.sh` run with the nine `probe` lines left out:
+Every line is a JSON object with an `event` field. `livepatch-sample` loaded and settled on Ubuntu 24.04
+(6.8.0-147-generic), from a `scripts/smoke.sh` run with the nine `probe` lines left out:
 
 ```json
 {"event":"start","version":"0.1.0","kernel":"6.8.0-147-generic","wall_ns":1795889302210514703}
@@ -54,12 +157,11 @@ Every line is a JSON object with an `event` field. `livepatch-sample` loaded and
 {"event":"klp","function":"klp_enable_patch","ts_ns":2575874046260,"wall_ns":1795889302639572195,"pid":6339,"tid":6339,"comm":"insmod","ret":0}
 ```
 
-Here every task switched on the first attempt, so `insmod` completed the transition itself, 262 ms
-after it started and before `klp_enable_patch` returned 0. Lines come out in the order klp-watch
-handles them, so a `sysfs` line can come before an event whose `wall_ns` is a few microseconds
-earlier. A transition held up by a sleeping
-kworker (`scripts/smoke-blocked.sh`, same kernel) reports the blocking thread with its stack, then
-an empty list once it is released:
+Here every task switched on the first attempt, so `insmod` completed the transition itself, 262 ms after it started
+and before `klp_enable_patch` returned 0. Lines come out in the order klp-watch handles them, so a `sysfs` line can
+come before an event whose `wall_ns` is a few microseconds earlier. A transition held up by a sleeping kworker
+(`scripts/smoke-blocked.sh`, same kernel) reports the blocking thread with its stack, then an empty list once it is
+released:
 
 ```json
 {"event":"blocked","wall_ns":1795889312109587736,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":2999,"tasks":[{"pid":4777,"tid":4777,"comm":"kworker/0:0+events","patch_state":0,"wchan":"msleep","stack":["msleep+0x2d/0x50","busymod_work_func+0x35/0x70 [test_klp_callbacks_busy]","process_one_work+0x184/0x3a0","worker_thread+0x18b/0x330","kthread+0xef/0x120","ret_from_fork+0x44/0x70","ret_from_fork_asm+0x1b/0x30"]}]}
@@ -73,56 +175,51 @@ an empty list once it is released:
 | `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch` |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
 | `blocked` | the tasks holding up a transition changed | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`) |
+| `alert` | agent only: a condition fired or resolved, or a kernel event that is an alert by itself | `severity`, `code`, `patch`, `message`, `state` (`firing`, `resolved`, `event`) |
 | `stop` | last line | `events`, `drops` (events lost because the ring buffer was full), `malformed` |
 
-Times: `ts_ns` is `CLOCK_MONOTONIC` from the kernel at the moment the probe fired, so differences
-between events are exact durations. `wall_ns` is the same moment as wall time (nanoseconds since
-the Unix epoch): `ts_ns` plus the realtime-minus-monotonic offset, sampled each time events are
-read. Probes on functions fire on entry, so a `sysfs` line printed with a `klp_complete_transition`
-event can still show the old state; the next poll shows the new one.
+Times: `ts_ns` is `CLOCK_MONOTONIC` from the kernel at the moment the probe fired, so differences between events are
+exact durations. `wall_ns` is the same moment as wall time (nanoseconds since the Unix epoch): `ts_ns` plus the
+realtime-minus-monotonic offset, sampled each time events are read. Probes on functions fire on entry, so a `sysfs`
+line printed with a `klp_complete_transition` event can still show the old state; the next poll shows the new one.
 
 Blocking tasks: during a transition the kernel keeps a state for every thread in
-`/proc/<pid>/task/<tid>/patch_state`. A thread blocks the transition while its state is not yet
-the target (0 while patching, 1 while unpatching). klp-watch reads every thread once a transition
-has run for `--blocked-after-ms`, prints a `blocked` line when the set changes, and a final one
-with an empty list when the transition ends. `klp_try_complete_transition` events count the
-kernel's attempts to finish; a growing count with no `klp_complete_transition` is a stuck patch.
+`/proc/<pid>/task/<tid>/patch_state`. A thread blocks the transition while its state is not yet the target (0 while
+patching, 1 while unpatching). klp-watch reads every thread once a transition has run for `--blocked-after-ms`,
+prints a `blocked` line when the set changes, and a final one with an empty list when the transition ends.
+`klp_try_complete_transition` events count the kernel's attempts to finish; a growing count with no
+`klp_complete_transition` is a stuck patch.
 
-Probed functions are listed once, in [`klp-watch-common/src/lib.rs`](klp-watch-common/src/lib.rs).
-On kernels where a function is missing or inlined, its `probe` line says `"attached":false` and
-klp-watch keeps going.
+Probed functions are listed once, in [`klp-watch-common/src/lib.rs`](klp-watch-common/src/lib.rs). On kernels where
+a function is missing or inlined, its `probe` line says `"attached":false` and klp-watch keeps going.
 
 ## Tests
 
 ```bash
-cargo test -p klp-watch-core -p klp-watch-common   # output, clocks, sysfs, blocking tasks; stable, no root
+cargo test -p klp-watch-core -p klp-watch-common   # status, alerts, notifications, output, sysfs; no root
 ```
 
-The kernel tests load modules, so run them in a test VM or lab machine, never on a production host.
-Each exits non-zero unless the recorded JSON shows what it should.
+The kernel tests load modules, so run them in a test VM, never on a production host. Each exits non-zero unless
+what it recorded is what it should be. The modules are the kernel's `livepatch-sample` (`samples/livepatch/`), the
+selftest callback modules `test_klp_callbacks_busy` and `test_klp_callbacks_demo`
+(`tools/testing/selftests/livepatch/test_modules/`, or `lib/livepatch/` before Linux 6.9), and
+`scripts/klpw_fail.c`, a live patch whose target function does not exist so that it fails to enable. Build them
+against your kernel's headers.
 
-- `scripts/smoke.sh` loads the kernel's `livepatch-sample`, disables it and unloads it. It checks
-  that both transitions run init, start and complete in order, that `klp_enable_patch` returned 0,
-  that sysfs shows the patch settled and then removed, and that nothing was dropped. Build the
-  sample from `samples/livepatch/livepatch-sample.c` against your kernel's headers.
+| Script | Checks |
+| --- | --- |
+| `scripts/smoke.sh` | trace of enabling and disabling `livepatch-sample`: init, start, complete in order, return 0, sysfs agrees, nothing dropped |
+| `scripts/smoke-blocked.sh` | a transition held open: the blocking kworker is named, the release reported, the transition completes |
+| `scripts/check-status.sh` | `status` exit codes through no patch, settled, mid-transition, past the stall limit, released, disabled with its module loaded, cleaned up |
+| `scripts/check-agent.sh` | agent alerts and journal priorities, metrics and the JSON log, including a forced transition and a failed enable (run on a fresh boot) |
+| `scripts/check-notify.sh` | webhook (generic, Slack, Teams) and mail delivery against a local receiver and a fake sendmail; no webhook URL in any output |
 
-  ```bash
-  MOD=/path/to/livepatch-sample.ko scripts/smoke.sh /tmp/klp-watch.jsonl
-  ```
-
-- `scripts/smoke-blocked.sh` holds a transition open with the kernel's livepatch selftest modules
-  (`test_klp_callbacks_busy` and `test_klp_callbacks_demo` from
-  `tools/testing/selftests/livepatch/test_modules/`, or `lib/livepatch/` before Linux 6.9). It
-  checks that klp-watch names the blocking
-  kworker, reports the release, and sees the transition complete.
-
-  ```bash
-  MODDIR=/path/to/test_modules scripts/smoke-blocked.sh /tmp/klp-watch-blocked.jsonl
-  ```
-
-Tested kernels: [`docs/results.md`](docs/results.md).
+Tested kernels: [`docs/results.md`](docs/results.md). Oracle Ksplice does not use the kernel's live patch
+interface, so klp-watch does not see Ksplice updates.
 
 ## Not yet
 
 - The patch name inside kernel events (today it comes from the `sysfs` and `blocked` lines).
-- Whether the patched version of a function is the one that runs.
+- Wazuh decoder and rules, and a Grafana dashboard (planned for v0.2).
+- `klp-watch doctor`, a kernel test matrix in CI, eBPF probes in C (CO-RE) so distributions can build with their
+  stable toolchains, and packages.
