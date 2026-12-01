@@ -164,13 +164,22 @@ def kernel_steps(kmsg):
     enable in order (0 or "negative"). The return of klp_enable_patch is kept apart: it comes before or after the
     transition completes, depending on whether the first completion attempt inside the enable succeeds."""
     steps, rets = [], []
+    insmod = None
     for _, usec, _, msg in kmsg:
+        if msg.startswith("klpw-test: insmod"):
+            insmod = usec
         for rx, fn in STEP_LINES:
             m = rx.match(msg)
             if m:
                 d = m.groupdict()
                 steps.append({"function": fn, "patch": d.get("p"), "usec": usec,
                               "target": TARGET.get(d.get("t")) if fn == "klp_init_transition" else None})
+                if fn == "klp_enable_patch":
+                    # "enabling patch" is printed after klp_init_patch(), which looks up every patched symbol
+                    # (a linear kallsyms scan before about Linux 6.2: 19 to 35 ms on 5.15), so the probe on the
+                    # function's entry fires before the line by that much. Its window opens at the harness's
+                    # own insmod line instead.
+                    steps[-1]["after_usec"] = insmod
                 if fn == "klp_enable_patch":
                     rets.append([d["p"], 0])
                 break
@@ -264,13 +273,24 @@ def check_transitions(kmsg, watch, mode, truth, clock=(), bound_ms=BOUND_MS):
         mono, unc_ms, cal = to_mono(clock)
         limit = bound_ms + unc_ms
         worst = 0.0
+        lead = 0.0
         for s, r in zip(steps, events):
-            gap = abs(r["ts_ns"] - mono(s["usec"])) / 1e6
+            line = mono(s["usec"])
+            if s["function"] == "klp_enable_patch" and s.get("after_usec") is not None:
+                # Between the harness's insmod line and the kernel's "enabling patch" line (plus the bound).
+                start = mono(s["after_usec"])
+                if not start - limit * 1e6 <= r["ts_ns"] <= line + limit * 1e6:
+                    raise Fail("timing", f"klp_enable_patch for {s['patch']}: outside the window from the insmod "
+                                         f"line to the kernel's line ({(r['ts_ns'] - start) / 1e6:.3f} ms after "
+                                         f"insmod, {(line - r['ts_ns']) / 1e6:.3f} ms before the line)")
+                lead = max(lead, (line - r["ts_ns"]) / 1e6)
+                continue
+            gap = abs(r["ts_ns"] - line) / 1e6
             worst = max(worst, gap)
             if gap > limit:
                 raise Fail("timing", f"{s['function']} for {s['patch']}: {gap:.3f} ms from the kernel's line "
                                      f"(bound {bound_ms} ms + calibration {unc_ms:.3f} ms)")
-        notes.append(f"steps={len(steps)} worst_gap_ms={worst:.3f}"
+        notes.append(f"steps={len(steps)} worst_gap_ms={worst:.3f} enable_lead_ms={lead:.3f}"
                      + (f" clock_offset_ms={cal[0]:.3f} drift_ms={cal[1]:.3f}" if cal else ""))
     # Both modes: every patch the kernel finished patching was reported present at least once (an empty end
     # state must not hide a klp-watch that never looked), and its last view of each patch is what sysfs holds now.
@@ -514,6 +534,21 @@ def self_test():
     except Fail as e:
         if e.check != "timing":
             failures.append(f"clock: uncalibrated run failed at {e.check}")
+    # The enable window: "enabling patch" printed 30 ms after the probe (klp_init_patch's symbol lookups on 5.15)
+    # passes when the probe fired after the harness's insmod line, and fails before it or without the line.
+    def with_enable_at(line_usec, insmod_usec):
+        k = [(i, (line_usec if "enabling patch" in m else u), p, m) for i, u, p, m in kmsg]
+        return ([(-1, insmod_usec, 6, "klpw-test: insmod test_klp_livepatch")] if insmod_usec is not None else []) + k
+    for k2_, want_fail, label in ((with_enable_at(31000, 0), False, "inside the window"),
+                                  (with_enable_at(31000, None), True, "no insmod line"),
+                                  (with_enable_at(31000, 20000), True, "before the insmod line")):
+        try:
+            check_transitions(k2_, watch, "ebpf", truth)
+            if want_fail:
+                failures.append(f"enable window, {label}: passed")
+        except Fail as e:
+            if not want_fail or e.check != "timing":
+                failures.append(f"enable window, {label}: {e}")
     # The reversal line in both wordings.
     for line in ("livepatch: 'p': reversing transition from patching",
                  "livepatch: 'p': reversing transition from patching to unpatching"):
@@ -521,7 +556,7 @@ def self_test():
             failures.append(f"reverse line not recognised: {line}")
     for f in failures:
         print("FAIL", f)
-    print(f"self-test: {len(cases) + 8 - len(failures)} of {len(cases) + 8} cases behave")
+    print(f"self-test: {len(cases) + 11 - len(failures)} of {len(cases) + 11} cases behave")
     return 1 if failures else 0
 
 

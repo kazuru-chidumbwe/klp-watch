@@ -40,7 +40,10 @@ The probes stamp `CLOCK_MONOTONIC`; the kernel log stamps the printk clock, whic
 changes with every boot (408 ms and 563 ms on two boots of the same guest). The offset is measured without
 klp-watch: the harness reads `CLOCK_MONOTONIC` just before and after writing its own line into the kernel log, at
 the start and the end of each test, and the oracle converts between the clocks from those two points. After that,
-klp-watch's events land within a fraction of a millisecond of the kernel's lines.
+klp-watch's events land within a fraction of a millisecond of the kernel's lines. One line is not printed at its function's entry:
+"enabling patch" comes after `klp_init_patch()` has looked up every patched symbol, which before about Linux 6.2
+is a linear scan of kallsyms (19 to 35 ms on 5.15). The `klp_enable_patch` event is therefore checked against a
+window from the harness's own insmod line to the kernel's line.
 
 Every test runs twice: with eBPF (`klp-watch`, the trace) and without it (`klp-watch agent --no-ebpf`). Without
 eBPF there are no kernel events, so only the reconciliation and blocking-task checks apply, and the oracle
