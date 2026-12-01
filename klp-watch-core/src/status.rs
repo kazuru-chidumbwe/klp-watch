@@ -108,7 +108,8 @@ pub struct Report {
     pub kernel: String,
     /// Kernel taint bit 15 (K): a live patch was applied since boot. Sticky until reboot.
     pub tainted_livepatch: Option<bool>,
-    /// False when `/sys/kernel/livepatch` does not exist (no live patch support, or none loaded yet).
+    /// False when `/sys/kernel/livepatch` does not exist: the kernel has no live patch support (the directory is created at
+    /// boot whenever CONFIG_LIVEPATCH is set).
     pub livepatch_sysfs: bool,
     pub patches: Vec<Patch>,
     /// Modules whose `/sys/module/<name>/taint` holds K, that is live patch modules, loaded now.
@@ -390,7 +391,7 @@ impl Report {
             self.kernel
         );
         if !self.livepatch_sysfs {
-            s.push_str("  /sys/kernel/livepatch is absent (no live patch support, or none loaded since boot)\n");
+            s.push_str("  /sys/kernel/livepatch is absent: this kernel has no live patch support (CONFIG_LIVEPATCH)\n");
         }
         for p in &self.patches {
             let yn = |v: Option<bool>| match v {
