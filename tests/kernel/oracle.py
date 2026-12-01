@@ -11,6 +11,7 @@ that record. Every failure names the check that caught it, so a watched failure 
   oracle.py blocked --mode M --kmsg F --watch F --patch P --function FN
   oracle.py quiet --mode M --kmsg F --watch F         negative control: nothing happened, nothing reported
   oracle.py reconcile --status F                      klp-watch status against sysfs, read here
+  oracle.py clock-steady [--wait S]                   wait until NTP is not slewing CLOCK_MONOTONIC (runner preflight)
   oracle.py self-test                                 the checks above on known-equal and known-different input
 """
 
@@ -106,6 +107,41 @@ def write_mark(text):
     if not found:
         raise SystemExit(f"canary: the mark did not appear in the kernel log: {text}")
     return t0, t1, found[-1]
+
+
+# While NTP corrects the clock (systemd-timesyncd, chrony), the kernel slews CLOCK_MONOTONIC and the printk clock
+# does not follow: on a Debian 13 guest, from about 40 s after boot, MONOTONIC moved 31 ms against printk in 45 s
+# while MONOTONIC_RAW stayed within 1 ms. The calibration assumes a steady rate within a test, so the runner waits
+# until the drift is below STEADY_PPM before any test, and a test whose own drift is larger fails as `clock`.
+STEADY_PPM = 100.0
+TEST_DRIFT_MS = 2.0
+
+
+def drift_ppm(points):
+    """Least-squares slope of (printk - MONOTONIC) against MONOTONIC, in parts per million."""
+    xs = [(a + b) / 2.0 for a, b, _ in points]
+    ys = [u * 1000.0 - x for x, (_, _, u) in zip(xs, points)]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    return 0.0 if sxx == 0 else sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / sxx * 1e6
+
+
+def clock_steady(window_s=20.0, samples=11, wait_s=300.0):
+    """Wait until the printk clock and CLOCK_MONOTONIC drift apart by less than STEADY_PPM over `window_s`.
+    Returns (True, ppm) once steady, or (False, last ppm) when `wait_s` runs out."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        pts = []
+        for i in range(samples):
+            pts.append(write_mark(f"klpw-test: clock check {time.time_ns()} {i}"))
+            if i < samples - 1:
+                time.sleep(window_s / (samples - 1))
+        ppm = drift_ppm(pts)
+        if abs(ppm) < STEADY_PPM:
+            return True, ppm
+        if time.monotonic() > deadline:
+            return False, ppm
+        print(f"# clock drifting {ppm:.0f} ppm (time sync correcting?); waiting", file=sys.stderr)
 
 
 def read_clock(path):
@@ -272,6 +308,10 @@ def check_transitions(kmsg, watch, mode, truth, clock=(), bound_ms=BOUND_MS):
         # Time: each event against the kernel's line for the same step, on one clock.
         mono, unc_ms, cal = to_mono(clock)
         limit = bound_ms + unc_ms
+        # The conversion holds only if the clocks kept a steady rate during the test (no NTP slew).
+        if cal and abs(cal[1]) > TEST_DRIFT_MS + 2 * unc_ms:
+            raise Fail("clock", f"the printk clock and CLOCK_MONOTONIC drifted {cal[1]:.3f} ms apart during the "
+                                f"test (time sync correcting?); timing cannot be judged")
         worst = 0.0
         lead = 0.0
         for s, r in zip(steps, events):
@@ -515,15 +555,17 @@ def self_test():
         failures.append("reconcile: a differing transition passed")
     except Fail:
         pass
-    # Clocks: the same run with the probe clock 407.7 ms behind the printk clock and drifting 2 ms over the test
+    # Clocks: the same run with the probe clock 407.7 ms behind the printk clock and drifting 1 ms over the test
     # passes once calibrated, and fails on timing without the calibration.
-    shifted = copy.deepcopy(watch)
-    for r in shifted:
-        if r["event"] == "klp":
-            usec = (r["ts_ns"] - 50_000) / 1000
-            r["ts_ns"] = int(r["ts_ns"] - 407_700_000 - 2_000_000 * usec / 6000)
-    clock = [(-407_700_000 - 100, -407_700_000 + 100, 0), (6_000_000 - 409_700_000 - 100, 6_000_000 - 409_700_000 + 100,
-                                                          6000)]
+    def shift(drift_ns):
+        w = copy.deepcopy(watch)
+        for r in w:
+            if r["event"] == "klp":
+                usec = (r["ts_ns"] - 50_000) / 1000
+                r["ts_ns"] = int(r["ts_ns"] - 407_700_000 - drift_ns * usec / 6000)
+        end = 6_000_000 - 407_700_000 - drift_ns
+        return w, [(-407_700_000 - 100, -407_700_000 + 100, 0), (end - 100, end + 100, 6000)]
+    shifted, clock = shift(1_000_000)
     try:
         check_transitions(kmsg, shifted, "ebpf", truth, clock)
     except Fail as e:
@@ -534,6 +576,20 @@ def self_test():
     except Fail as e:
         if e.check != "timing":
             failures.append(f"clock: uncalibrated run failed at {e.check}")
+    # A test during which the clocks slid 20 ms (NTP slewing) is the instrument's fault: `clock`, not `timing`.
+    slid, slid_clock = shift(20_000_000)
+    try:
+        check_transitions(kmsg, slid, "ebpf", truth, slid_clock)
+        failures.append("clock: a 20 ms slide passed")
+    except Fail as e:
+        if e.check != "clock":
+            failures.append(f"clock: a 20 ms slide failed at {e.check}")
+    # drift_ppm on known slopes: printk running 100 us per second faster than MONOTONIC is 100 ppm.
+    pts = [(t * 1_000_000_000, t * 1_000_000_000, int(t * 1_000_100)) for t in range(11)]
+    if abs(drift_ppm(pts) - 100.0) > 0.5:
+        failures.append(f"drift_ppm: {drift_ppm(pts):.2f}, expected 100")
+    if abs(drift_ppm([(t * 10**9, t * 10**9, t * 10**6) for t in range(11)])) > 0.5:
+        failures.append("drift_ppm: steady clocks not 0")
     # The enable window: "enabling patch" printed 30 ms after the probe (klp_init_patch's symbol lookups on 5.15)
     # passes when the probe fired after the harness's insmod line, and fails before it or without the line.
     def with_enable_at(line_usec, insmod_usec):
@@ -556,7 +612,7 @@ def self_test():
             failures.append(f"reverse line not recognised: {line}")
     for f in failures:
         print("FAIL", f)
-    print(f"self-test: {len(cases) + 11 - len(failures)} of {len(cases) + 11} cases behave")
+    print(f"self-test: {len(cases) + 14 - len(failures)} of {len(cases) + 14} cases behave")
     return 1 if failures else 0
 
 
@@ -575,6 +631,7 @@ def main():
     ap.add_argument("--bound-ms", type=float, default=BOUND_MS)
     ap.add_argument("--clock")
     ap.add_argument("--text")
+    ap.add_argument("--wait", type=float, default=300.0)
     a = ap.parse_args()
     if a.cmd == "kmsg-dump":
         for seq, usec, prio, msg in kmsg_dump(a.after):
@@ -582,6 +639,10 @@ def main():
         return 0
     if a.cmd == "self-test":
         return self_test()
+    if a.cmd == "clock-steady":
+        ok, ppm = clock_steady(wait_s=a.wait)
+        print(f"clock drift {ppm:.1f} ppm" + ("" if ok else f" after waiting {a.wait:.0f} s"))
+        return 0 if ok else 1
     if a.cmd == "mark":
         t0, t1, usec = write_mark(a.text)
         with open(a.clock, "a", encoding="utf-8") as f:

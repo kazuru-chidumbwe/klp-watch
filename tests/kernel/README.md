@@ -45,6 +45,13 @@ klp-watch's events land within a fraction of a millisecond of the kernel's lines
 is a linear scan of kallsyms (19 to 35 ms on 5.15). The `klp_enable_patch` event is therefore checked against a
 window from the harness's own insmod line to the kernel's line.
 
+The conversion needs the two clocks to keep a steady rate. While NTP (systemd-timesyncd, chrony) corrects the
+clock, the kernel slews `CLOCK_MONOTONIC` and the printk clock does not follow: on a Debian 13 guest, from about
+40 s after boot, `CLOCK_MONOTONIC` moved 31 ms against the printk clock in 45 s while `CLOCK_MONOTONIC_RAW` stayed
+within 1 ms. So the runner waits (up to five minutes) until the two drift apart by less than 100 ppm over 20 s
+before the first test, and a test during which they drift more than 2 ms fails as `clock`, the instrument's
+condition, not as `timing`.
+
 Every test runs twice: with eBPF (`klp-watch`, the trace) and without it (`klp-watch agent --no-ebpf`). Without
 eBPF there are no kernel events, so only the reconciliation and blocking-task checks apply, and the oracle
 checks that no event line appears.
@@ -90,7 +97,8 @@ Tracepoints for live patch transitions in the kernel would close this gap.
 
 The runner refuses to start (`Bail out!`) rather than report a pass it cannot stand behind: not root, not a
 virtual machine, the oracle's self-test fails, `klp-watch doctor` says the mode cannot work, dynamic debug cannot
-be turned on, a live patch or test module is already loaded, or the modules were built for another kernel. After
+be turned on, a live patch or test module is already loaded, the modules were built for another kernel, or
+the clocks do not settle (see above). After
 every test it checks that nothing is left loaded; a test that leaks fails, and a leak it cannot clean up stops the
 run, so no later test starts dirty. The header records the klp-watch version and binary hash, the harness commit,
 the kernel and the module sources' hash.

@@ -86,6 +86,10 @@ if [ ! -f "$MODS/SOURCES" ]; then
 fi
 grep -q "^kernel $(uname -r)$" "$MODS/SOURCES" || bail "modules in $MODS were built for another kernel"
 
+# Steady clocks: the oracle converts the kernel log's clock to CLOCK_MONOTONIC, which NTP slews for a while after
+# boot. Wait (up to 5 minutes) until the two drift apart by less than 100 ppm.
+clockcheck=$(python3 "$HERE/oracle.py" clock-steady --wait 300 2>&1) || bail "clocks not steady: $(echo "$clockcheck" | tail -1)"
+
 mkdir -p "$RESULTS"
 # A copy without .git (a test VM) gets the commit from whoever copied it in.
 commit=${KLPW_HARNESS_COMMIT:-$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)}
@@ -94,6 +98,7 @@ echo "# klp-watch $("$BIN" --version | awk '{print $2}') sha256 $(sha256sum "$BI
 echo "# harness $commit${dirty:-}"
 echo "# kernel $(uname -r) $(uname -m)"
 echo "# modules $(awk '/^tag /{print $2}' "$MODS/SOURCES") sources sha256 $(sha256sum "$MODS/SOURCES" | cut -c1-16)"
+echo "# $(echo "$clockcheck" | tail -1) before the first test"
 echo "# modes $MODES; results $RESULTS"
 
 # ---- the tests ----
