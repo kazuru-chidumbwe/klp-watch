@@ -11,6 +11,7 @@ Three ways to use it:
 | `klp-watch status` | a one-shot report with monitoring exit codes, for cron, Nagios, Icinga, Zabbix or a Prometheus textfile | no root, no eBPF |
 | `klp-watch agent` | an always-on service: alerts in the journal, Prometheus metrics, webhooks (Slack, Teams, any JSON endpoint) and mail | root for eBPF; falls back to polling sysfs |
 | `klp-watch` | a trace: one JSON line per live patch event, for debugging a transition | root |
+| `klp-watch doctor` | what works on this kernel and why not, before you choose one of the above | root to attach the probes |
 
 It is written in Rust with [Aya](https://aya-rs.dev).
 
@@ -38,7 +39,7 @@ is not allowed) polls sysfs and `/proc` instead. What each setup sees:
 eBPF adds the events that leave no trace in sysfs, and exact timing without polling. The programs only read
 arguments and return values of nine live patch functions; they never change kernel state, and the kernel verifies
 them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
-the first three rows still works there.
+the first three rows still works there. `klp-watch doctor` says which applies on a host.
 
 ## Build
 
@@ -52,6 +53,44 @@ git clone https://github.com/kazuru-chidumbwe/klp-watch.git
 cd klp-watch
 cargo build --release
 ```
+
+## klp-watch doctor
+
+Says what klp-watch can do on this kernel, and why not: live patch support, kernel lockdown, the way kprobes attach,
+privileges, each of the nine probes, and whether the tasks that hold a transition up can be found. It ends with the
+modes that work and the one to run. As root it attaches every probe and detaches it again at once; without root it
+looks the probe functions up in `/proc/kallsyms` and says that it did. It also names known quirks of the kernel:
+Ksplice (which klp-watch cannot see), forced transitions before Linux 5.18, and kernel options kpatch-build refuses.
+
+```text
+$ sudo klp-watch doctor
+klp-watch doctor: kernel 7.0.0-44-generic
+
+  ok    livepatch   /sys/kernel/livepatch present
+  ok    lockdown    none
+  ok    kprobes     perf kprobe PMU present
+  info  tracefs     mounted at /sys/kernel/tracing
+  info  btf         /sys/kernel/btf/vmlinux present (not needed by this version)
+  info  config      kernel configuration read from /boot/config-7.0.0-44-generic
+  ok    privileges  root
+  ok    probes      9 of 9 attached
+  ok    tasks       patch_state readable for every task
+
+Modes:
+  eBPF agent        yes  all required probes attached
+  --no-ebpf agent   yes  polls /sys/kernel/livepatch and patch_state; root sees every task
+  status            yes  reads /sys/kernel/livepatch; no root
+
+Recommended: klp-watch agent
+```
+
+With lockdown raised to confidentiality on the same guest, every probe fails in `perf_event_open`, the lockdown and
+probes checks fail, and doctor recommends `klp-watch agent --no-ebpf`.
+
+`--json` prints one object (`"schema": 1`) with the checks, every probe, the quirks, the modes and `recommended`
+(`ebpf-agent`, `no-ebpf-agent` or `none`); `--no-attach` looks the probes up even as root. Exit status: 0 the eBPF
+agent works and nothing needs attention, 1 something needs attention, 2 the kernel has no live patch support, 3
+doctor itself failed.
 
 ## klp-watch status
 
@@ -235,7 +274,7 @@ a function is missing or inlined, its `probe` line says `"attached":false` and k
 ## Tests
 
 ```bash
-cargo test -p klp-watch-core -p klp-watch-common   # status, alerts, notifications, output, sysfs; no root
+cargo test -p klp-watch-core -p klp-watch-common   # doctor, status, alerts, notifications, output, sysfs; no root
 ```
 
 The kernel tests load modules, so run them in a test VM, never on a production host. Each exits non-zero unless
@@ -252,6 +291,7 @@ against your kernel's headers.
 | `scripts/check-status.sh` | `status` exit codes through no patch, settled, mid-transition, past the stall limit, released, disabled with its module loaded, cleaned up |
 | `scripts/check-agent.sh` | agent alerts and journal priorities, metrics and the JSON log, including a forced transition and a failed enable (run on a fresh boot) |
 | `scripts/check-noebpf.sh` | the agent with `--no-ebpf`: no kernel events, but status alerts, blocking tasks with stacks, and the eBPF metric at 0 |
+| `scripts/check-doctor.sh` | doctor as root, as a user and with `--no-attach`: exit codes, all probes attached and detached again, quirks against the kernel version and config; with `LOCKDOWN=1`, lockdown confidentiality turns every probe off and polling is recommended (reboot after) |
 | `scripts/check-notify.sh` | webhook (generic, Slack, Teams) and mail delivery against a local receiver and a fake sendmail; no webhook URL in any output |
 
 Tested kernels: [`docs/results.md`](docs/results.md). Oracle Ksplice does not use the kernel's live patch
@@ -260,5 +300,5 @@ interface, so klp-watch does not see Ksplice updates.
 ## Not yet
 
 - The patch name inside kernel events (today it comes from the `sysfs` and `blocked` lines).
-- `klp-watch doctor`, a kernel test matrix in CI, eBPF probes in C (CO-RE) so distributions can build with their
+- A kernel test matrix in CI, eBPF probes in C (CO-RE) so distributions can build with their
   stable toolchains, and packages.

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `klp-watch doctor`: what klp-watch can do on this kernel and why not. Checks live patch support, lockdown, how
+  kprobes attach, privileges, each probe (attached as root, looked up in `/proc/kallsyms` otherwise) and
+  `patch_state`; names known quirks (Ksplice, forced transitions before Linux 5.18, kernel options kpatch-build
+  refuses); lists the modes that work and recommends one. Text or `--json` (`"schema": 1`); exit 0, 1, 2 or 3.
+- `klp-watch status` no longer suggests that `/sys/kernel/livepatch` can be absent on a kernel with live patch
+  support: the kernel creates it at boot whenever `CONFIG_LIVEPATCH` is set.
+- `scripts/check-doctor.sh`, the acceptance test for `doctor`.
+
 ## 0.2.0 (2026-11-30)
 
 - `klp-watch status`: a one-shot report from sysfs, `/sys/module` and the kernel taint, with no root and no eBPF.

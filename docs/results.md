@@ -28,6 +28,20 @@ script before the run. `check-status.sh` runs unprivileged; the agent runs as ro
 | 2026-11-29 | 7.0.0-43-generic | Ubuntu 26.04 | `scripts/check-status.sh` | 8 of 8 |
 | 2026-11-29 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-status.sh` | 8 of 8 |
 | 2026-11-29 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-notify.sh` | 14 of 14; 3 deliveries to each target |
+
+## doctor
+
+`scripts/check-doctor.sh` in a throwaway KVM guest as the unprivileged user, sudo for the root runs; with
+`LOCKDOWN=1` the guest was rebooted afterwards.
+
+| Date | Kernel | Distribution | Test | Result |
+| --- | --- | --- | --- | --- |
+| 2026-12-01 | 5.15.0-204-generic | Ubuntu 22.04 | `scripts/check-doctor.sh` | 16 of 16; 9 of 9 attached; forced-transition quirk named |
+| 2026-12-01 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-doctor.sh` | 16 of 16; 9 of 9 attached |
+| 2026-12-01 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-doctor.sh` | 16 of 16; 9 of 9 attached; kpatch-build quirk named (IBT) |
+| 2026-12-01 | 6.12.118+deb13-amd64 | Debian 13 | `LOCKDOWN=1 scripts/check-doctor.sh` | 20 of 20; under confidentiality 0 of 9 attached, `--no-ebpf` recommended |
+| 2026-12-01 | 7.0.0-44-generic | Ubuntu 26.04 | `scripts/check-doctor.sh` | 16 of 16; 9 of 9 attached |
+| 2026-12-01 | 7.0.0-44-generic | Ubuntu 26.04 | `LOCKDOWN=1 scripts/check-doctor.sh` | 20 of 20; under confidentiality 0 of 9 attached, `--no-ebpf` recommended |
 | 2026-11-29 | 6.8.0-147-generic | Ubuntu 24.04 | `scripts/check-agent.sh` | 16 of 16 |
 | 2026-11-29 | 5.15.0-204-generic | Ubuntu 22.04 | `scripts/check-agent.sh` | 16 of 16 |
 | 2026-11-29 | 6.12.118+deb13-amd64 | Debian 13 | `scripts/check-agent.sh` | 16 of 16 |
