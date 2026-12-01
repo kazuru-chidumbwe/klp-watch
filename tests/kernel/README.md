@@ -1,0 +1,118 @@
+# Kernel tests
+
+These tests check klp-watch against the kernel's own record of each live patch transition, on a real kernel.
+They load kernel modules, so run them as root in a throwaway virtual machine, never on a host you care about.
+
+```bash
+cargo build --release
+sudo tests/kernel/run-tests.sh                 # both modes, every test
+sudo tests/kernel/run-tests.sh --mode ebpf test-blocked
+```
+
+The output is TAP version 13, one line per test and mode, ending with the totals:
+
+```text
+# pass:14 fail:0 declared-skip:0 probe-skip:0 xfail:0 xpass:0
+```
+
+Anything other than `fail:0 xpass:0` is a real result, and the run exits non-zero.
+
+## What is checked, and against what
+
+klp-watch is never asked what happened. The oracle (`oracle.py`) reads what the kernel recorded and compares
+klp-watch's output with it:
+
+- **The kernel log.** The livepatch core logs every step of a transition: "enabling patch", "initializing",
+  "starting", "completing" and "reversing" a transition, "forcing", "canceling", "failed to enable". With dynamic
+  debug on for `kernel/livepatch` (the runner turns it on and restores it), it also logs every task it could not
+  switch and why ("is sleeping on function ..."). These are the lines the kernel's own livepatch selftests check.
+- **sysfs**, read directly by the oracle.
+
+From those, three claims are tested:
+
+| Claim | Check | Fails as |
+| --- | --- | --- |
+| Accurate | every event matches the kernel's step: same function, same direction, same order, within 10 ms of the kernel's log line; every enable has the return the kernel logged | `order`, `target`, `ret`, `timing` |
+| Complete | every kernel step has its event and every event has its step; each transition shows at least one completion attempt; nothing dropped; every patch the kernel finished patching was reported present | `missing`, `extra`, `try-complete`, `complete`, `sysfs-seen` |
+| Reconciled | `klp-watch status` equals sysfs for every patch and attribute, at each step; klp-watch's last view of each patch is what sysfs holds at the end; the task the kernel keeps finding on the patched function is the one klp-watch names | `reconcile-*`, `sysfs`, `blocked-identity` |
+
+The probes stamp `CLOCK_MONOTONIC`; the kernel log stamps the printk clock, which runs at an offset that
+changes with every boot (408 ms and 563 ms on two boots of the same guest). The offset is measured without
+klp-watch: the harness reads `CLOCK_MONOTONIC` just before and after writing its own line into the kernel log, at
+the start and the end of each test, and the oracle converts between the clocks from those two points. After that,
+klp-watch's events land within a fraction of a millisecond of the kernel's lines.
+
+Every test runs twice: with eBPF (`klp-watch`, the trace) and without it (`klp-watch agent --no-ebpf`). Without
+eBPF there are no kernel events, so only the reconciliation and blocking-task checks apply, and the oracle
+checks that no event line appears.
+
+The test patches are the kernel's own: `test_klp_livepatch`, `test_klp_atomic_replace`, `test_klp_callbacks_demo`,
+`test_klp_callbacks_busy` and `test_klp_callbacks_mod` from `tools/testing/selftests/livepatch/test_modules`
+(`lib/livepatch` before Linux 6.9). `modules.sh` fetches them from git.kernel.org for the running kernel's release
+series and builds them against its headers; no kernel source is kept in this repository.
+
+## Tests
+
+| Test | What happens |
+| --- | --- |
+| `test-quiet` | nothing: klp-watch must report nothing (negative control) |
+| `test-enable-disable` | one patch enabled, disabled, unloaded |
+| `test-blocked` | a transition held by a busy kworker, then released |
+| `test-reverse` | a patching transition reversed half way by disabling the patch |
+| `test-atomic-replace` | a cumulative patch replaces an earlier one |
+| `test-enable-fails` | a patch whose pre-patch callback fails, so the kernel cancels it |
+| `test-start-mid-transition` | klp-watch started while a transition is already held |
+
+## Known gap: a function the compiler inlined
+
+A kprobe fires only when the out-of-line copy of a function runs. `klp_reverse_transition()` starts the reversed
+transition by calling `klp_start_transition()`, and on Ubuntu's 7.0.0-44-generic that call is inlined: the
+function has no call to `klp_start_transition`, and the "starting unpatching transition" line is printed from
+`klp_reverse_transition.cold`. klp-watch therefore reports the reversal but not the start that follows it.
+`test-reverse` reads the running kernel's machine code (`/proc/kcore`): where the call is inlined it expects
+exactly that one missing step (`xfail`) and fails on anything else; where it is a real call, it must pass.
+Tracepoints for live patch transitions in the kernel would close this gap.
+
+## Outcomes
+
+| Line | Counts as |
+| --- | --- |
+| `ok` | pass |
+| `not ok` | fail |
+| `ok ... # SKIP (declared)` | the test said in advance that it does not apply (`ebpf_only`, `needs_kernel`, `needs_fresh_boot`) |
+| `ok ... # SKIP (probe)` | what the test needs did not happen this time, for example a transition finished before it could be held |
+| `ok ... # SKIP` with no kind | **fail**: a test that gives up for a reason it never declared is a hole |
+| `not ok ... # TODO` | known failure (`xfail`) |
+| `ok ... # TODO` | **fail** (`xpass`): a known failure started passing, so remove the marker |
+
+The runner refuses to start (`Bail out!`) rather than report a pass it cannot stand behind: not root, not a
+virtual machine, the oracle's self-test fails, `klp-watch doctor` says the mode cannot work, dynamic debug cannot
+be turned on, a live patch or test module is already loaded, or the modules were built for another kernel. After
+every test it checks that nothing is left loaded; a test that leaks fails, and a leak it cannot clean up stops the
+run, so no later test starts dirty. The header records the klp-watch version and binary hash, the harness commit,
+the kernel and the module sources' hash.
+
+## Writing a test
+
+Use only `lib.sh`. The rules come from the kernel's own `klp-write-tests.txt` and from what went wrong in our
+earlier labs:
+
+- **Watch it fail.** A test is not finished until it has failed for the reason it exists: break the behaviour
+  it guards (in klp-watch, or in the input to the oracle) and see it fail at the named check, then restore it and
+  see it pass. A sabotage that does not apply, or that stops the build, proves nothing; the commit says which
+  sabotage was used.
+- **Premise before result.** Check that the thing under test happened: the patch really runs (`/proc/cmdline`),
+  the transition really was held, the kernel really logged the reversal. Otherwise a test can pass on nothing.
+- **Never a pass on nothing.** If the situation could not be produced this time, `probe_skip` with the reason.
+- **The kernel decides.** Expectations come from the kernel log and sysfs, never from klp-watch's own output.
+- **Clean start, clean end.** A test loads what it needs and removes it; nothing is shared between tests.
+- **Wait for state, not for time.** Use `loop_until` on the state you need; a fixed sleep only where klp-watch's
+  poll interval is the point.
+- **Say what a failure means.** The header comment names what an operator would be told wrongly if the test
+  failed.
+- One scenario per test, and the commit that adds a test says how it was verified.
+
+The oracle itself is tested first: `python3 oracle.py self-test` feeds it a correct transition and one
+mutation per check (a dropped event, a swapped pair, an extra event, a late event, a wrong return, a wrong
+direction, a missing completion attempt, a drop counter, a stale sysfs view), and each must fail at its own
+check. The runner bails out if it does not.

@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""The kernel tests' oracle: what the kernel itself recorded, compared with what klp-watch reported.
+
+The kernel's record is its own log (the lines the livepatch selftests check, with dynamic debug on for
+kernel/livepatch) and sysfs, read here directly. klp-watch is never asked what happened; it is checked against
+that record. Every failure names the check that caught it, so a watched failure can be matched to its check.
+
+  oracle.py kmsg-dump [--after MARK]                  the kernel log as "seq usec prio message" lines
+  oracle.py transitions --mode M --kmsg F --watch F   kernel transition steps vs klp-watch's events
+  oracle.py blocked --mode M --kmsg F --watch F --patch P --function FN
+  oracle.py quiet --mode M --kmsg F --watch F         negative control: nothing happened, nothing reported
+  oracle.py reconcile --status F                      klp-watch status against sysfs, read here
+  oracle.py self-test                                 the checks above on known-equal and known-different input
+"""
+
+import argparse
+import difflib
+import errno
+import json
+import os
+import re
+import sys
+import time
+
+# The largest gap allowed between a probe firing and the kernel's log line for the same step, once both are on
+# one clock. The probes stamp CLOCK_MONOTONIC; the kernel log stamps the printk clock (local_clock), which runs
+# at an offset from it that changes with every boot (408 ms and 563 ms on two boots of one guest). The offset is
+# measured independently of klp-watch: `mark` reads CLOCK_MONOTONIC just before and after writing a line into the
+# kernel log, at the start and at the end of each test, and the oracle converts between the clocks from those two
+# points. The pilot's worst calibrated gap was 0.27 ms (Ubuntu 7.0); the bound leaves room for a vCPU descheduled
+# on a busy host.
+BOUND_MS = 10.0
+
+# Kernel log lines (kernel/livepatch/core.c and transition.c) and the probed function each one stands for.
+STEP_LINES = [
+    (re.compile(r"^livepatch: enabling patch '(?P<p>[^']+)'$"), "klp_enable_patch"),
+    (re.compile(r"^livepatch: '(?P<p>[^']+)': initializing (?P<t>patching|unpatching) transition$"),
+     "klp_init_transition"),
+    (re.compile(r"^livepatch: '(?P<p>[^']+)': starting (?:patching|unpatching) transition$"), "klp_start_transition"),
+    (re.compile(r"^livepatch: '(?P<p>[^']+)': completing (?:patching|unpatching) transition$"),
+     "klp_complete_transition"),
+    # "from patching" in mainline; "from patching to unpatching" in some distribution kernels (Ubuntu 7.0).
+    (re.compile(r"^livepatch: '(?P<p>[^']+)': reversing transition from (?:patching|unpatching)"
+                r"(?: to (?:patching|unpatching))?$"),
+     "klp_reverse_transition"),
+    (re.compile(r"^livepatch: forcing remaining tasks to the (?:patched|unpatched) state$"), "klp_force_transition"),
+    (re.compile(r"^livepatch: '(?P<p>[^']+)': canceling patching transition, going to unpatch$"),
+     "klp_cancel_transition"),
+]
+PATCHED_LINE = re.compile(r"^livepatch: '(?P<p>[^']+)': patching complete$")
+FAILED_LINE = re.compile(r"^livepatch: failed to enable patch '(?P<p>[^']+)'$")
+SWITCH_LINE = re.compile(
+    r"^livepatch: klp_try_switch_task: (?P<comm>.+):(?P<pid>\d+) is "
+    r"(?P<why>running|has an unreliable stack|sleeping on function (?P<fn>\S+))$")
+TARGET = {"patching": "patched", "unpatching": "unpatched"}
+
+
+class Fail(Exception):
+    def __init__(self, check, detail):
+        super().__init__(f"{check}: {detail}")
+        self.check = check
+
+
+# ---------------------------------------------------------------- reading
+
+def kmsg_dump(after=None):
+    """Every record in the kernel's log buffer, oldest first: (seq, usec, prio, message)."""
+    fd = os.open("/dev/kmsg", os.O_RDONLY | os.O_NONBLOCK)
+    out = []
+    try:
+        while True:
+            try:
+                raw = os.read(fd, 8192)
+            except OSError as e:
+                if e.errno == errno.EAGAIN:
+                    break
+                if e.errno == errno.EPIPE:  # overwritten while reading: skip ahead
+                    continue
+                raise
+            head, _, rest = raw.decode("utf-8", "replace").partition(";")
+            fields = head.split(",")
+            msg = rest.split("\n", 1)[0]
+            out.append((int(fields[1]), int(fields[2]), int(fields[0]) & 7, msg))
+    finally:
+        os.close(fd)
+    if after is not None:
+        idx = [i for i, r in enumerate(out) if r[3] == after]
+        if not idx:
+            raise SystemExit(f"canary: mark not found in the kernel log: {after}")
+        out = out[idx[-1] + 1:]
+    return out
+
+
+def write_mark(text):
+    """Write `text` into the kernel log; return (CLOCK_MONOTONIC before, after, the record's printk usec)."""
+    fd = os.open("/dev/kmsg", os.O_WRONLY)
+    try:
+        t0 = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        # The newline ends the record; without it printk may hold the line back as one that could continue.
+        os.write(fd, (text + "\n").encode())
+        t1 = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+    finally:
+        os.close(fd)
+    found = [r[1] for r in kmsg_dump() if r[3] == text]
+    if not found:
+        raise SystemExit(f"canary: the mark did not appear in the kernel log: {text}")
+    return t0, t1, found[-1]
+
+
+def read_clock(path):
+    """Calibration points (mono_before_ns, mono_after_ns, printk_usec), oldest first."""
+    if not path or not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [tuple(int(x) for x in line.split()) for line in f if line.strip()]
+
+
+def to_mono(points):
+    """A function from a printk time (usec) to CLOCK_MONOTONIC ns, and its uncertainty in ms. With two points the
+    offset is interpolated, so a slow drift between the clocks over a test is taken out too."""
+    if not points:
+        return (lambda usec: usec * 1000.0), 0.0, None
+    offs = [(u, u * 1000.0 - (a + b) / 2.0) for a, b, u in points]
+    unc = max((b - a) / 2.0 for a, b, _ in points) / 1e6
+    (u0, o0), (u1, o1) = offs[0], offs[-1]
+
+    def f(usec):
+        o = o0 if u1 == u0 else o0 + (o1 - o0) * (usec - u0) / (u1 - u0)
+        return usec * 1000.0 - o
+    return f, unc, (o0 / 1e6, (o1 - o0) / 1e6)
+
+
+def read_kmsg(path):
+    recs = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            seq, usec, prio, msg = line.rstrip("\n").split(" ", 3)
+            recs.append((int(seq), int(usec), int(prio), msg))
+    return recs
+
+
+def read_watch(path):
+    recs = []
+    with open(path, encoding="utf-8") as f:
+        for n, line in enumerate(f, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError as e:
+                raise Fail("output", f"line {n} is not JSON: {e}")
+            if "event" not in r:
+                raise Fail("output", f"line {n} has no event field")
+            recs.append(r)
+    return recs
+
+
+# ---------------------------------------------------------------- the kernel's steps
+
+def kernel_steps(kmsg):
+    """The steps the kernel logged, in order (dicts with function, patch, target, usec), and the outcome of each
+    enable in order (0 or "negative"). The return of klp_enable_patch is kept apart: it comes before or after the
+    transition completes, depending on whether the first completion attempt inside the enable succeeds."""
+    steps, rets = [], []
+    for _, usec, _, msg in kmsg:
+        for rx, fn in STEP_LINES:
+            m = rx.match(msg)
+            if m:
+                d = m.groupdict()
+                steps.append({"function": fn, "patch": d.get("p"), "usec": usec,
+                              "target": TARGET.get(d.get("t")) if fn == "klp_init_transition" else None})
+                if fn == "klp_enable_patch":
+                    rets.append([d["p"], 0])
+                break
+        m = FAILED_LINE.match(msg)
+        if m:
+            for r in reversed(rets):
+                if r[0] == m["p"]:
+                    r[1] = "negative"
+                    break
+    return steps, [r[1] for r in rets]
+
+
+def common(watch):
+    if not watch or watch[0]["event"] != "start":
+        raise Fail("output", "first record is not start")
+    if watch[-1]["event"] != "stop":
+        raise Fail("output", "last record is not stop")
+    stop = watch[-1]
+    if stop.get("drops", 0) or stop.get("malformed", 0):
+        raise Fail("complete", f"stop reports drops={stop.get('drops')} malformed={stop.get('malformed')}")
+    klp = [r for r in watch if r["event"] == "klp"]
+    if "events" in stop and stop["events"] != len(klp):
+        raise Fail("output", f"stop counts {stop['events']} events, output has {len(klp)}")
+    return klp
+
+
+def check_final(watch, truth):
+    """What klp-watch last saw of each patch in sysfs is what sysfs holds now (truth: read_sysfs())."""
+    last = {}
+    for r in watch:
+        if r["event"] == "sysfs":
+            last[r["patch"]] = r
+    for p, r in last.items():
+        t = truth.get(p)
+        if t is None:
+            if r["present"]:
+                raise Fail("sysfs", f"{p}: gone from sysfs, klp-watch last saw it present")
+        elif not r["present"] or r.get("enabled") != t["enabled"] or r.get("transition") != t["transition"]:
+            raise Fail("sysfs", f"{p}: sysfs has enabled={t['enabled']} transition={t['transition']}, "
+                                f"klp-watch last saw {r}")
+    unseen = sorted(set(truth) - set(last))
+    if unseen:
+        raise Fail("sysfs", f"klp-watch never reported {unseen}")
+
+
+def check_transitions(kmsg, watch, mode, truth, clock=(), bound_ms=BOUND_MS):
+    steps, rets = kernel_steps(kmsg)
+    # Premise: the kernel logged a transition at all, with dynamic debug on (the init line is pr_debug).
+    if not any(s["function"] == "klp_init_transition" for s in steps):
+        raise Fail("premise", "no 'initializing ... transition' line in the kernel log (dynamic debug off?)")
+    klp = common(watch)
+    notes = []
+    if mode == "noebpf":
+        if klp or any(r["event"] == "probe" for r in watch):
+            raise Fail("mode", "polling mode printed probe or kernel event lines")
+    else:
+        # Every kernel step has its event, in the same order, and no event is left over. try_complete runs on
+        # every retry and has no log line; it is checked separately.
+        events = [r for r in klp if r["function"] != "klp_try_complete_transition" and r.get("ret") is None]
+        want = [(s["function"], s.get("target")) for s in steps]
+        got = [(r["function"], r.get("target")) for r in events]
+        # Aligned, so a dropped event reads as missing and an added one as extra, not as everything after it
+        # being out of order.
+        # The same events in another order are an order fault, not a missing and an extra one.
+        missing, extra = [], []
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(a=want, b=got, autojunk=False).get_opcodes():
+            if (op == "replace" and i2 - i1 == j2 - j1
+                    and [w[0] for w in want[i1:i2]] == [g[0] for g in got[j1:j2]]):
+                raise Fail("target", f"kernel logged {want[i1:i2]} at step {i1}, klp-watch reported {got[j1:j2]}")
+            if op in ("delete", "replace"):
+                missing += [(i, want[i]) for i in range(i1, i2)]
+            if op in ("insert", "replace"):
+                extra += [(j, got[j]) for j in range(j1, j2)]
+        if missing or extra:
+            if sorted(w for _, w in missing) == sorted(g for _, g in extra):
+                raise Fail("order", f"kernel steps {missing} reported in another order")
+            if missing:
+                raise Fail("missing", f"kernel steps with no event: {missing}")
+            raise Fail("extra", f"events that match no kernel step: {extra}")
+        got_rets = [r["ret"] for r in klp if r.get("ret") is not None]
+        got_rets = [0 if v == 0 else "negative" if v < 0 else v for v in got_rets]
+        if got_rets != rets:
+            raise Fail("ret", f"kernel's enable outcomes {rets}, klp-watch's returns {got_rets}")
+        # Each transition was attempted at least once between its start and its completion.
+        idx = [i for i, r in enumerate(klp) if r["function"] in ("klp_start_transition", "klp_complete_transition")]
+        for a, b in zip(idx, idx[1:]):
+            if klp[a]["function"] == "klp_start_transition" and klp[b]["function"] == "klp_complete_transition":
+                if not any(r["function"] == "klp_try_complete_transition" for r in klp[a:b]):
+                    raise Fail("try-complete", f"no completion attempt between events {a} and {b}")
+        # Time: each event against the kernel's line for the same step, on one clock.
+        mono, unc_ms, cal = to_mono(clock)
+        limit = bound_ms + unc_ms
+        worst = 0.0
+        for s, r in zip(steps, events):
+            gap = abs(r["ts_ns"] - mono(s["usec"])) / 1e6
+            worst = max(worst, gap)
+            if gap > limit:
+                raise Fail("timing", f"{s['function']} for {s['patch']}: {gap:.3f} ms from the kernel's line "
+                                     f"(bound {bound_ms} ms + calibration {unc_ms:.3f} ms)")
+        notes.append(f"steps={len(steps)} worst_gap_ms={worst:.3f}"
+                     + (f" clock_offset_ms={cal[0]:.3f} drift_ms={cal[1]:.3f}" if cal else ""))
+    # Both modes: every patch the kernel finished patching was reported present at least once (an empty end
+    # state must not hide a klp-watch that never looked), and its last view of each patch is what sysfs holds now.
+    done = {m["p"] for _, _, _, msg in kmsg for m in [PATCHED_LINE.match(msg)] if m}
+    seen = {r["patch"] for r in watch if r["event"] == "sysfs" and r["present"]}
+    if done - seen:
+        raise Fail("sysfs-seen", f"the kernel completed patching {sorted(done - seen)}, klp-watch never saw it present")
+    check_final(watch, truth)
+    return notes
+
+
+def check_blocked(kmsg, watch, mode, patch, function):
+    """klp-watch named the task the kernel kept finding on `function`, and nothing the kernel never named."""
+    kernel = {}
+    for _, _, _, msg in kmsg:
+        m = SWITCH_LINE.match(msg)
+        if m:
+            kernel.setdefault(int(m["pid"]), set()).add(m["fn"] or m["why"])
+    holders = {pid for pid, fns in kernel.items() if function in fns}
+    if not holders:
+        raise Fail("premise", f"the kernel never logged a task sleeping on {function} (transition not held?)")
+    common(watch)
+    reports = [r for r in watch if r["event"] == "blocked" and r["patch"] == patch]
+    named = [r for r in reports if r["tasks"]]
+    if not named:
+        raise Fail("blocked-reported", f"no blocked record with tasks for {patch}")
+    tids = {t["tid"] for r in named for t in r["tasks"]}
+    if not holders & tids:
+        raise Fail("blocked-identity", f"kernel's holders {sorted(holders)} not among klp-watch's {sorted(tids)}")
+    if not reports[-1]["tasks"] == []:
+        raise Fail("blocked-released", "no final blocked record with an empty task list after the release")
+    # A task klp-watch saw unswitched may switch on its own (on return to user space) before the kernel's next
+    # attempt, so the kernel never names it: reported, not failed.
+    stray = sorted(tids - set(kernel))
+    return [f"holders={sorted(holders)} reported={sorted(tids)}" + (f" not-in-kernel-log={stray}" if stray else "")]
+
+
+def check_quiet(kmsg, watch, mode):
+    klp = common(watch)
+    if kernel_steps(kmsg)[0]:
+        raise Fail("premise", "the kernel logged live patch steps during a quiet run")
+    noise = [r for r in watch if r["event"] in ("sysfs", "blocked", "alert")]
+    if klp or noise:
+        raise Fail("quiet", f"reported {len(klp)} kernel events and {len(noise)} other records with nothing happening")
+    if mode == "ebpf":
+        probes = [r for r in watch if r["event"] == "probe"]
+        if not probes or not all(p["attached"] for p in probes):
+            raise Fail("premise", "not every probe attached, so silence proves nothing")
+    return []
+
+
+# ---------------------------------------------------------------- sysfs
+
+def read_sysfs(root="/sys/kernel/livepatch"):
+    def val(path):
+        try:
+            with open(path) as f:
+                return f.read().strip()
+        except OSError:
+            return None
+    patches = {}
+    if not os.path.isdir(root):
+        return None
+    for name in sorted(os.listdir(root)):
+        d = os.path.join(root, name)
+        if not os.path.isdir(d):
+            continue
+        objs = {}
+        for o in sorted(os.listdir(d)):
+            od = os.path.join(d, o)
+            if os.path.isdir(od):
+                objs[o] = {"patched": val(os.path.join(od, "patched")),
+                           "functions": sum(os.path.isdir(os.path.join(od, f)) for f in os.listdir(od))}
+        patches[name] = {k: val(os.path.join(d, k)) for k in ("enabled", "transition", "replace", "stack_order")}
+        patches[name]["objects"] = objs
+    return patches
+
+
+def check_reconcile(status, sysfs):
+    def b(v):
+        return None if v is None else v == "1"
+    got = {p["name"]: p for p in status.get("patches", [])}
+    if set(got) != set(sysfs):
+        raise Fail("reconcile", f"patches: status {sorted(got)}, sysfs {sorted(sysfs)}")
+    for name, s in sysfs.items():
+        p = got[name]
+        for k in ("enabled", "transition", "replace"):
+            if p.get(k) != b(s[k]):
+                raise Fail("reconcile", f"{name}.{k}: status {p.get(k)}, sysfs {s[k]}")
+        so = None if s["stack_order"] is None else int(s["stack_order"])
+        if p.get("stack_order") != so:
+            raise Fail("reconcile", f"{name}.stack_order: status {p.get('stack_order')}, sysfs {so}")
+        objs = {o["name"]: o for o in p.get("objects", [])}
+        if set(objs) != set(s["objects"]):
+            raise Fail("reconcile", f"{name} objects: status {sorted(objs)}, sysfs {sorted(s['objects'])}")
+        for oname, so_ in s["objects"].items():
+            o = objs[oname]
+            if o.get("patched") != b(so_["patched"]) or o.get("functions") != so_["functions"]:
+                raise Fail("reconcile", f"{name}/{oname}: status {o}, sysfs {so_}")
+    return []
+
+
+# ---------------------------------------------------------------- self-test
+
+def _fixture():
+    """A clean enable and disable of one patch, as the kernel logs it and as klp-watch reports it."""
+    p = "test_klp_livepatch"
+    lines = [(1000, f"livepatch: enabling patch '{p}'"),
+             (1010, f"livepatch: '{p}': initializing patching transition"),
+             (1020, f"livepatch: '{p}': starting patching transition"),
+             (2000, f"livepatch: '{p}': completing patching transition"),
+             (2001, f"livepatch: '{p}': patching complete"),
+             (5000, f"livepatch: '{p}': initializing unpatching transition"),
+             (5010, f"livepatch: '{p}': starting unpatching transition"),
+             (6000, f"livepatch: '{p}': completing unpatching transition"),
+             (6001, f"livepatch: '{p}': unpatching complete")]
+    kmsg = [(i, usec, 5, m) for i, (usec, m) in enumerate(lines)]
+
+    def ev(fn, usec, **kw):
+        return {"event": "klp", "function": fn, "ts_ns": usec * 1000 + 50_000, "wall_ns": 0, "pid": 1, "tid": 1,
+                "comm": "insmod", **kw}
+    watch = [{"event": "start", "version": "t", "kernel": "t", "wall_ns": 0},
+             {"event": "probe", "function": "klp_enable_patch", "program": "on_enable_patch", "on_return": False,
+              "attached": True},
+             ev("klp_enable_patch", 1000), ev("klp_init_transition", 1010, target="patched"),
+             ev("klp_start_transition", 1020), ev("klp_try_complete_transition", 1021),
+             ev("klp_enable_patch", 1030, ret=0), ev("klp_try_complete_transition", 1990),
+             ev("klp_complete_transition", 2000),
+             {"event": "sysfs", "wall_ns": 0, "patch": p, "present": True, "enabled": "1", "transition": "0"},
+             ev("klp_init_transition", 5000, target="unpatched"), ev("klp_start_transition", 5010),
+             ev("klp_try_complete_transition", 5011), ev("klp_complete_transition", 6000),
+             {"event": "sysfs", "wall_ns": 0, "patch": p, "present": False}]
+    watch.append({"event": "stop", "wall_ns": 0, "events": sum(r["event"] == "klp" for r in watch), "drops": 0,
+                  "malformed": 0})
+    return kmsg, watch
+
+
+def self_test():
+    """Known-equal input must pass; each known-different input must fail at the named check."""
+    import copy
+    kmsg, watch = _fixture()
+    truth = {}  # the fixture ends with the patch disabled and gone from sysfs
+    check_transitions(kmsg, watch, "ebpf", truth)
+
+    def klp_index(w, fn, nth=0):
+        return [i for i, r in enumerate(w) if r["event"] == "klp" and r["function"] == fn][nth]
+
+    def drop(w):
+        del w[klp_index(w, "klp_start_transition", 1)]
+        w[-1]["events"] -= 1
+
+    def swap(w):
+        a, b = klp_index(w, "klp_init_transition"), klp_index(w, "klp_start_transition")
+        w[a], w[b] = w[b], w[a]
+
+    def extra(w):
+        e = dict(w[klp_index(w, "klp_complete_transition", 1)])
+        w.insert(-1, e)
+        w[-1]["events"] += 1
+
+    def late(w):
+        w[klp_index(w, "klp_start_transition")]["ts_ns"] += int((BOUND_MS + 1) * 1e6)
+
+    def bad_ret(w):
+        w[[i for i, r in enumerate(w) if r.get("ret") == 0][0]]["ret"] = -22
+
+    def wrong_target(w):
+        w[klp_index(w, "klp_init_transition")]["target"] = "unpatched"
+
+    def no_try(w):
+        i = klp_index(w, "klp_try_complete_transition", 2)
+        del w[i]
+        w[-1]["events"] -= 1
+
+    def drops(w):
+        w[-1]["drops"] = 1
+
+    def stale_sysfs(w):
+        # klp-watch missed the removal: its last sysfs line still shows the patch.
+        del w[[i for i, r in enumerate(w) if r["event"] == "sysfs"][1]]
+
+    def blind_sysfs(w):
+        # klp-watch never read sysfs: the end state (nothing) matches, but the patch was never seen.
+        for i in reversed([i for i, r in enumerate(w) if r["event"] == "sysfs"]):
+            del w[i]
+
+    cases = [(blind_sysfs, "sysfs-seen"), (drop, "missing"), (swap, "order"), (extra, "extra"), (late, "timing"), (bad_ret, "ret"),
+             (wrong_target, "target"), (no_try, "try-complete"), (drops, "complete"), (stale_sysfs, "sysfs")]
+    failures = []
+    for mutate, check in cases:
+        w = copy.deepcopy(watch)
+        mutate(w)
+        try:
+            check_transitions(kmsg, w, "ebpf", truth)
+            failures.append(f"{mutate.__name__}: passed, expected {check}")
+        except Fail as e:
+            if e.check != check:
+                failures.append(f"{mutate.__name__}: failed at {e.check}, expected {check}")
+    # The kernel side: a failed enable turns the expected return negative.
+    k2 = kmsg[:3] + [(99, 1030, 4, "livepatch: failed to enable patch 'test_klp_livepatch'")]
+    if kernel_steps(k2)[1] != ["negative"]:
+        failures.append("failed-enable line did not set a negative return")
+    # Quiet: silence passes, one event fails.
+    q = [watch[0], watch[1], {"event": "stop", "wall_ns": 0, "events": 0, "drops": 0, "malformed": 0}]
+    check_quiet([], q, "ebpf")
+    q2 = [q[0], q[1], dict(watch[2]), {"event": "stop", "wall_ns": 0, "events": 1, "drops": 0, "malformed": 0}]
+    try:
+        check_quiet([], q2, "ebpf")
+        failures.append("quiet: an event passed")
+    except Fail as e:
+        if e.check != "quiet":
+            failures.append(f"quiet: failed at {e.check}")
+    # Reconcile: equal passes, one differing attribute fails.
+    sysfs = {"p": {"enabled": "1", "transition": "0", "replace": "0", "stack_order": "1",
+                   "objects": {"vmlinux": {"patched": "1", "functions": 1}}}}
+    status = {"patches": [{"name": "p", "enabled": True, "transition": False, "replace": False, "stack_order": 1,
+                           "objects": [{"name": "vmlinux", "patched": True, "functions": 1}]}]}
+    check_reconcile(status, sysfs)
+    status["patches"][0]["transition"] = True
+    try:
+        check_reconcile(status, sysfs)
+        failures.append("reconcile: a differing transition passed")
+    except Fail:
+        pass
+    # Clocks: the same run with the probe clock 407.7 ms behind the printk clock and drifting 2 ms over the test
+    # passes once calibrated, and fails on timing without the calibration.
+    shifted = copy.deepcopy(watch)
+    for r in shifted:
+        if r["event"] == "klp":
+            usec = (r["ts_ns"] - 50_000) / 1000
+            r["ts_ns"] = int(r["ts_ns"] - 407_700_000 - 2_000_000 * usec / 6000)
+    clock = [(-407_700_000 - 100, -407_700_000 + 100, 0), (6_000_000 - 409_700_000 - 100, 6_000_000 - 409_700_000 + 100,
+                                                          6000)]
+    try:
+        check_transitions(kmsg, shifted, "ebpf", truth, clock)
+    except Fail as e:
+        failures.append(f"clock: calibrated run failed: {e}")
+    try:
+        check_transitions(kmsg, shifted, "ebpf", truth)
+        failures.append("clock: uncalibrated run passed")
+    except Fail as e:
+        if e.check != "timing":
+            failures.append(f"clock: uncalibrated run failed at {e.check}")
+    # The reversal line in both wordings.
+    for line in ("livepatch: 'p': reversing transition from patching",
+                 "livepatch: 'p': reversing transition from patching to unpatching"):
+        if [s["function"] for s in kernel_steps([(0, 0, 7, line)])[0]] != ["klp_reverse_transition"]:
+            failures.append(f"reverse line not recognised: {line}")
+    for f in failures:
+        print("FAIL", f)
+    print(f"self-test: {len(cases) + 8 - len(failures)} of {len(cases) + 8} cases behave")
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------- main
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd")
+    ap.add_argument("--after")
+    ap.add_argument("--mode", choices=["ebpf", "noebpf"])
+    ap.add_argument("--kmsg")
+    ap.add_argument("--watch")
+    ap.add_argument("--status")
+    ap.add_argument("--patch")
+    ap.add_argument("--function")
+    ap.add_argument("--bound-ms", type=float, default=BOUND_MS)
+    ap.add_argument("--clock")
+    ap.add_argument("--text")
+    a = ap.parse_args()
+    if a.cmd == "kmsg-dump":
+        for seq, usec, prio, msg in kmsg_dump(a.after):
+            print(seq, usec, prio, msg)
+        return 0
+    if a.cmd == "self-test":
+        return self_test()
+    if a.cmd == "mark":
+        t0, t1, usec = write_mark(a.text)
+        with open(a.clock, "a", encoding="utf-8") as f:
+            f.write(f"{t0} {t1} {usec}\n")
+        return 0
+    try:
+        if a.cmd == "reconcile":
+            with open(a.status, encoding="utf-8") as f:
+                status = json.load(f)
+            notes = check_reconcile(status, read_sysfs() or {})
+        else:
+            kmsg, watch = read_kmsg(a.kmsg), read_watch(a.watch)
+            if a.cmd == "transitions":
+                notes = check_transitions(kmsg, watch, a.mode, read_sysfs() or {}, read_clock(a.clock), a.bound_ms)
+            elif a.cmd == "blocked":
+                notes = check_blocked(kmsg, watch, a.mode, a.patch, a.function)
+            elif a.cmd == "quiet":
+                notes = check_quiet(kmsg, watch, a.mode)
+            else:
+                raise SystemExit(f"unknown command {a.cmd}")
+    except Fail as e:
+        print(e)
+        return 1
+    for n in notes:
+        print(n)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
