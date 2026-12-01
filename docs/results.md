@@ -60,3 +60,27 @@ unloaded; `check-agent.sh` therefore removes the sample patch before it forces a
 
 Oracle Ksplice does not use the kernel's livepatch interface: on Oracle Linux 9.8 with Ksplice updates applied,
 `/sys/kernel/livepatch` stays empty, so klp-watch does not see Ksplice updates.
+
+## Kernel test suite (`tests/kernel/`)
+
+`sudo tests/kernel/run-tests.sh` in a throwaway KVM guest, both modes, at commit 4e3c47d, 1 Dec 2026. The
+oracle checks klp-watch against the kernel's own log and sysfs (see `tests/kernel/README.md`).
+
+| Kernel | Distribution | Pass | Fail | Expected failure | Worst calibrated gap | Enable lead |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5.15.0-204-generic | Ubuntu 22.04 | 13 of 14 | 0 | 1 | 0.243 ms | 34.047 ms |
+| 6.8.0-147-generic | Ubuntu 24.04 | 14 of 14 | 0 | 0 | 0.233 ms | 0.275 ms |
+| 6.12.118+deb13-amd64 | Debian 13 | 13 of 14 | 0 | 1 | 1.495 ms | 1.393 ms |
+| 7.0.0-44-generic | Ubuntu 26.04 | 13 of 14 | 0 | 1 | 0.171 ms | 0.500 ms |
+
+The expected failure is `test-reverse` with eBPF: on 5.15, 6.12 and 7.0 the compiler inlined
+`klp_start_transition` into `klp_reverse_transition`, so the start of a reversed transition is not seen; on 6.8 the
+call is real and the test passes. "Enable lead" is how long before the kernel's "enabling patch" line the
+`klp_enable_patch` probe fired: the kernel's own symbol lookups, a linear kallsyms scan on 5.15. On Debian 13 the
+calibration itself is about 1.3 ms wide (writing to `/dev/kmsg` takes longer there), which sets its worst gap.
+
+Every check was watched failing on Ubuntu 26.04 at the same commit, with a klp-watch build broken on purpose:
+wrong transition direction (`target`), a dropped start event (`missing`), a wrong return value (`ret`), timestamps
+50 ms late (`timing`), no sysfs reading (`sysfs-seen`), a wrong status flag (`reconcile-enabled`, without eBPF),
+no blocked-task report (`blocked-reported`, without eBPF): 7 of 7 caught at the named check.
+
