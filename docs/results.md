@@ -77,7 +77,8 @@ The expected failure is `test-reverse` with eBPF: on 5.15, 6.12 and 7.0 the comp
 `klp_start_transition` into `klp_reverse_transition`, so the start of a reversed transition is not seen; on 6.8 the
 call is real and the test passes. "Enable lead" is how long before the kernel's "enabling patch" line the
 `klp_enable_patch` probe fired: the kernel's own symbol lookups, a linear kallsyms scan on 5.15. On Debian 13 the
-calibration itself is about 1.3 ms wide (writing to `/dev/kmsg` takes longer there), which sets its worst gap.
+calibration's own uncertainty is 1.22 ms on average (0.008 ms on Ubuntu 24.04), because writing a line to
+`/dev/kmsg` takes longer there; that, not klp-watch, sets its worst gap.
 
 Every check was watched failing on Ubuntu 26.04 at the same commit, with a klp-watch build broken on purpose:
 wrong transition direction (`target`), a dropped start event (`missing`), a wrong return value (`ret`), timestamps
