@@ -277,7 +277,14 @@ a function is missing or inlined, its `probe` line says `"attached":false` and k
 cargo test -p klp-watch-core -p klp-watch-common   # doctor, status, alerts, notifications, output, sysfs; no root
 ```
 
-The kernel tests load modules, so run them in a test VM, never on a production host. Each exits non-zero unless
+The kernel test suite in [`tests/kernel/`](tests/kernel/README.md) checks klp-watch against the kernel's own
+record of each transition (its log and sysfs), with and without eBPF, in a test VM:
+
+```bash
+sudo tests/kernel/run-tests.sh      # TAP output; see tests/kernel/README.md
+```
+
+The older acceptance scripts below also load modules, so run them in a test VM, never on a production host. Each exits non-zero unless
 what it recorded is what it should be. The modules are the kernel's `livepatch-sample` (`samples/livepatch/`), the
 selftest callback modules `test_klp_callbacks_busy` and `test_klp_callbacks_demo`
 (`tools/testing/selftests/livepatch/test_modules/`, or `lib/livepatch/` before Linux 6.9), and

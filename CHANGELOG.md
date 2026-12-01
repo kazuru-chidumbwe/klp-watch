@@ -11,6 +11,12 @@
 - `scripts/check-doctor.sh`, the acceptance test for `doctor`.
 - `SECURITY.md` (private reporting, scope, what each mode needs), `CONTRIBUTING.md`, `ROADMAP.md`, and issue forms
   for bug reports and kernel results.
+- `tests/kernel/`: a kernel test suite in the shape of the kernel's own objtool klp tests (`lib.sh`, `run-tests.sh`,
+  TAP output, `Bail out!` preflight, declared and probe skips, xfail). An oracle compares klp-watch with the
+  kernel's own log and sysfs, never with klp-watch itself; the kernel's livepatch selftest modules are fetched from
+  git.kernel.org for the running kernel and built at test time. Seven scenarios, each run with and without eBPF.
+  Known gap, recorded by `test-reverse` as an expected failure: where the compiler inlines `klp_start_transition`
+  into `klp_reverse_transition`, a kprobe cannot see the start of a reversed transition.
 
 ## 0.2.0 (2026-11-30)
 
