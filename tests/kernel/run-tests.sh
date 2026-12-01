@@ -10,6 +10,8 @@
 # Every test runs once per mode. A run that cannot test what it says fails with "Bail out!", never with a pass.
 set -u
 export LC_ALL=C
+# No bytecode next to the oracle: a test run must leave the tree it ran from unchanged.
+export PYTHONDONTWRITEBYTECODE=1
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 MODE=both; BIN=$HERE/../../target/release/klp-watch; MODS=; KEEP=0; FRESH=0

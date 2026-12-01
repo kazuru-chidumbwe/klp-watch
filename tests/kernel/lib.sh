@@ -14,6 +14,8 @@
 
 set -u
 export LC_ALL=C
+# No bytecode next to the oracle: a test run must leave the tree it ran from unchanged.
+export PYTHONDONTWRITEBYTECODE=1
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 LP=/sys/kernel/livepatch
