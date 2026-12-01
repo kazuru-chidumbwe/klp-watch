@@ -9,6 +9,7 @@ description = "Output, clocks, sysfs and blocking-task logic of klp-watch, witho
 [dependencies]
 klp-watch-common = { path = "../klp-watch-common" }
 
+flate2 = { workspace = true }
 libc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

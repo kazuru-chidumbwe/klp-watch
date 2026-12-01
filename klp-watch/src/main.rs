@@ -22,6 +22,7 @@ use tokio::{
 };
 
 mod agent_cmd;
+mod doctor_cmd;
 mod status_cmd;
 
 const SYSFS: &str = "/sys/kernel/livepatch";
@@ -33,6 +34,7 @@ klp-watch: trace Linux livepatch transitions as JSON lines (needs root).
 Usage: klp-watch [--poll-ms N] [--blocked-after-ms N] [--stacks]
        klp-watch status [--json | --nagios] ...   one-shot report, no root (see klp-watch status --help)
        klp-watch agent [...]                       always-on service with alerts (see klp-watch agent --help)
+       klp-watch doctor [--json]                   what works on this kernel, and why not
 
   --poll-ms N           how often to read sysfs and task states (default 1000)
   --blocked-after-ms N  report blocking tasks once a transition has run this long (default 2000)
@@ -143,24 +145,29 @@ struct Tracer {
     drops: PerCpuArray<MapData, u64>,
 }
 
+/// Load the eBPF object, programs not yet loaded into the kernel.
+fn load_object() -> anyhow::Result<Ebpf> {
+    // Needed on kernels without memcg-based BPF memory accounting.
+    let rlim = libc::rlimit {
+        rlim_cur: libc::RLIM_INFINITY,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: rlim is a valid rlimit.
+    let ret = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) };
+    if ret != 0 {
+        debug!("remove limit on locked memory failed, ret is: {ret}");
+    }
+    aya::Ebpf::load(aya::include_bytes_aligned!(concat!(
+        env!("OUT_DIR"),
+        "/klp-watch"
+    )))
+    .context("load the eBPF object (are you root?)")
+}
+
 impl Tracer {
     /// Load the eBPF object and attach every probe, passing one Probe record per probe to `out`.
     fn load(out: &mut dyn FnMut(&Record)) -> anyhow::Result<Self> {
-        // Needed on kernels without memcg-based BPF memory accounting.
-        let rlim = libc::rlimit {
-            rlim_cur: libc::RLIM_INFINITY,
-            rlim_max: libc::RLIM_INFINITY,
-        };
-        // SAFETY: rlim is a valid rlimit.
-        let ret = unsafe { libc::setrlimit(libc::RLIMIT_MEMLOCK, &rlim) };
-        if ret != 0 {
-            debug!("remove limit on locked memory failed, ret is: {ret}");
-        }
-        let mut ebpf = aya::Ebpf::load(aya::include_bytes_aligned!(concat!(
-            env!("OUT_DIR"),
-            "/klp-watch"
-        )))
-        .context("load the eBPF object (are you root?)")?;
+        let mut ebpf = load_object()?;
         for probe in PROBES.iter() {
             let program: &mut KProbe = ebpf
                 .program_mut(probe.program)
@@ -224,6 +231,13 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(code);
         }
         Some("agent") => return agent_cmd::run(&args[1..]).await,
+        Some("doctor") => {
+            let code = doctor_cmd::run(&args[1..]).unwrap_or_else(|e| {
+                eprintln!("klp-watch doctor: {e}");
+                3
+            });
+            std::process::exit(code);
+        }
         _ => {}
     }
     let Some(opts) = parse_args()? else {

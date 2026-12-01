@@ -4,6 +4,7 @@
 
 pub mod agent;
 pub mod clock;
+pub mod doctor;
 pub mod notify;
 pub mod record;
 pub mod status;
