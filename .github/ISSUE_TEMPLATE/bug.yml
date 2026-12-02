@@ -1,0 +1,41 @@
+name: Bug report
+description: klp-watch did something wrong, or did not do what the README says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Security problems go through SECURITY.md, not here.
+  - type: input
+    id: version
+    attributes:
+      label: klp-watch version
+      description: Output of `klp-watch --version`
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel and distribution
+      description: Output of `uname -r`, and the distribution and release
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `klp-watch doctor`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what it printed, and what you expected instead
+    validations:
+      required: true
+  - type: textarea
+    id: patch
+    attributes:
+      label: The live patch
+      description: Which live patch was involved (vendor package, kpatch module, kernel sample), if any

@@ -1,0 +1,30 @@
+name: Kernel result
+description: klp-watch works, or does not, on a kernel that docs/results.md does not list
+labels: [kernel]
+body:
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel and distribution
+      description: Output of `uname -r`, and the distribution and release
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: klp-watch version
+      description: Output of `klp-watch --version`
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `klp-watch doctor`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What you ran and what you saw
+      description: For example `klp-watch status` with a live patch loaded, or the agent during a transition

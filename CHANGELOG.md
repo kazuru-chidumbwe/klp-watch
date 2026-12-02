@@ -9,6 +9,8 @@
 - `klp-watch status` no longer suggests that `/sys/kernel/livepatch` can be absent on a kernel with live patch
   support: the kernel creates it at boot whenever `CONFIG_LIVEPATCH` is set.
 - `scripts/check-doctor.sh`, the acceptance test for `doctor`.
+- `SECURITY.md` (private reporting, scope, what each mode needs), `CONTRIBUTING.md`, `ROADMAP.md`, and issue forms
+  for bug reports and kernel results.
 
 ## 0.2.0 (2026-11-30)
 
