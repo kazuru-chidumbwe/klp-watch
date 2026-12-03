@@ -59,5 +59,23 @@ jobs:
           name: klp-watch-x86_64-linux
           path: target/release/klp-watch
 
+  rules:
+    # The Prometheus alert rules in contrib/prometheus: syntax, then the unit tests in klp-watch.rules.test.yml,
+    # with promtool from the Prometheus image, pinned by digest.
+    runs-on: ubuntu-24.04
+    env:
+      PROMTOOL_IMAGE: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+    steps:
+      - uses: actions/checkout@v7
+      - name: promtool check and test
+        run: |
+          promtool() {
+            docker run --rm -v "$GITHUB_WORKSPACE/contrib/prometheus:/r:ro" -w /r --entrypoint promtool \
+              "$PROMTOOL_IMAGE" "$@"
+          }
+          promtool --version
+          promtool check rules klp-watch.rules.yml
+          promtool test rules klp-watch.rules.test.yml
+
 # The kernel smoke tests (scripts/smoke.sh, scripts/smoke-blocked.sh) load modules and need root,
 # so they run on a test VM, not on GitHub's runners.
