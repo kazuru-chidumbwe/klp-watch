@@ -101,7 +101,9 @@ pub struct Report {
 /// Decides when to report blocking tasks. Every transition starts with most tasks unswitched,
 /// so nothing is reported until the transition has run for `grace_ns`. After that a report is
 /// due whenever the set of blocking threads changes, and once more, with an empty list, when a
-/// transition that had blockers ends.
+/// transition that had blockers ends. A transition also ends when another takes its place
+/// without a poll in between, as when a patch is disabled mid-transition and the kernel reverses
+/// it: the empty report then names the direction that ended.
 pub struct BlockTracker {
     grace_ns: u64,
     current: Option<(String, i64, u64)>,
@@ -118,16 +120,24 @@ impl BlockTracker {
     }
 
     /// Call on every poll. `transition` is the patch in transition and its target state, if
-    /// any. `scan` is only called once a report could be due.
+    /// any. `scan` is only called once a report could be due. When one transition ends and
+    /// another starts in the same poll, this poll reports the end and the next one the new
+    /// transition's blockers.
     pub fn poll(
         &mut self,
         now_ns: u64,
         transition: Option<(&str, i64)>,
         scan: impl FnOnce() -> Vec<Task>,
     ) -> Option<Report> {
-        let Some((patch, target)) = transition else {
+        let ended = match (&self.current, transition) {
+            (Some((p, t, _)), Some((patch, target))) => p != patch || *t != target,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        let mut closing = None;
+        if ended {
             self.current = None;
-            return self
+            closing = self
                 .reported
                 .take()
                 .filter(|(_, _, tids)| !tids.is_empty())
@@ -137,17 +147,20 @@ impl BlockTracker {
                     transition_ms: 0,
                     tasks: Vec::new(),
                 });
+        }
+        let Some((patch, target)) = transition else {
+            return closing;
         };
         let started = match &self.current {
-            Some((p, t, since)) if p == patch && *t == target => *since,
-            _ => {
+            Some((_, _, since)) => *since,
+            None => {
                 self.current = Some((patch.to_string(), target, now_ns));
                 now_ns
             }
         };
         let elapsed = now_ns.saturating_sub(started);
-        if elapsed < self.grace_ns {
-            return None;
+        if closing.is_some() || elapsed < self.grace_ns {
+            return closing;
         }
         let tasks = blocking(scan(), target);
         let tids: Vec<u32> = tasks.iter().map(|t| t.tid).collect();
@@ -290,6 +303,56 @@ mod tests {
         assert!(tr.poll(0, Some(("p", 1)), Vec::new).is_none());
         assert!(tr.poll(3_000_000_000, Some(("p", 1)), Vec::new).is_none());
         assert!(tr.poll(4_000_000_000, None, Vec::new).is_none());
+    }
+
+    /// The sequence the kernel test `test-reverse` produces: patching held up by one task, the
+    /// patch disabled mid-transition, the kernel reversing to unpatching. The patching report is
+    /// closed when the reversal is seen, and the reversal reports its own blockers.
+    #[test]
+    fn reversal_closes_the_patching_report() {
+        let blocked = |state: &'static str| {
+            move || {
+                vec![Task {
+                    pid: 9,
+                    tid: 9,
+                    comm: "busy".into(),
+                    patch_state: state.parse().unwrap(),
+                    wchan: "msleep".into(),
+                    stack: None,
+                }]
+            }
+        };
+        let mut tr = BlockTracker::new(1_000_000_000);
+        assert!(tr.poll(0, Some(("p", 1)), Vec::new).is_none());
+        let r = tr
+            .poll(2_000_000_000, Some(("p", 1)), blocked("0"))
+            .unwrap();
+        assert_eq!((r.target_state, r.tasks.len()), (1, 1));
+        // Reversed: the patching report closes, naming patching.
+        let r = tr
+            .poll(3_000_000_000, Some(("p", 0)), || {
+                panic!("scanned too early")
+            })
+            .unwrap();
+        assert_eq!(
+            (r.patch.as_str(), r.target_state, r.tasks.len()),
+            ("p", 1, 0)
+        );
+        // The reversal waits its own grace period, then reports its blocker.
+        assert!(
+            tr.poll(3_500_000_000, Some(("p", 0)), || panic!(
+                "scanned too early"
+            ))
+            .is_none()
+        );
+        let r = tr
+            .poll(4_500_000_000, Some(("p", 0)), blocked("1"))
+            .unwrap();
+        assert_eq!((r.target_state, r.tasks.len()), (0, 1));
+        // Reversal over: closed with an empty list naming unpatching, then silence.
+        let r = tr.poll(5_000_000_000, None, Vec::new).unwrap();
+        assert_eq!((r.target_state, r.tasks.len()), (0, 0));
+        assert!(tr.poll(6_000_000_000, None, Vec::new).is_none());
     }
 
     #[test]
