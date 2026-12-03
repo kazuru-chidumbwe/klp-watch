@@ -49,20 +49,22 @@ fn patches() -> impl Strategy<Value = Vec<Patch>> {
     )
     .prop_map(|m| {
         m.into_iter()
-            .map(|(name, (enabled, transition, replace, stack_order, objects))| Patch {
-                name,
-                enabled,
-                transition,
-                replace,
-                stack_order,
-                objects: objects
-                    .into_iter()
-                    .map(|(oname, mut o)| {
-                        o.name = oname;
-                        o
-                    })
-                    .collect(),
-            })
+            .map(
+                |(name, (enabled, transition, replace, stack_order, objects))| Patch {
+                    name,
+                    enabled,
+                    transition,
+                    replace,
+                    stack_order,
+                    objects: objects
+                        .into_iter()
+                        .map(|(oname, mut o)| {
+                            o.name = oname;
+                            o
+                        })
+                        .collect(),
+                },
+            )
             .collect()
     })
 }
@@ -112,48 +114,60 @@ fn case() -> impl Strategy<Value = Case> {
         0u64..2_000,
         1u64..1_000,
     )
-        .prop_flat_map(|(patches, extra_modules, reuse_names, now, back, stall_after)| {
-            let names: Vec<String> = match &patches {
-                Ok(Some(p)) => p.iter().map(|p| p.name.clone()).collect(),
-                _ => Vec::new(),
-            };
-            // Some loaded modules have a patch directory, some do not.
-            let mut modules: BTreeSet<String> = extra_modules;
-            if reuse_names {
-                modules.extend(names.iter().take(2).cloned());
-            }
-            let in_transition: Vec<String> = match &patches {
-                Ok(Some(p)) => p
-                    .iter()
-                    .filter(|p| p.transition == Some(true))
-                    .map(|p| p.name.clone())
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let n = in_transition.len();
-            (
-                Just(patches),
-                Just(modules.into_iter().collect::<Vec<_>>()),
-                collection::vec(option::of(0..=back.min(now)), n),
-                Just(in_transition),
-                Just(now),
-                Just(stall_after),
-            )
-        })
-        .prop_map(|(patches, modules, ages, in_transition, now, stall_after)| {
-            let since = in_transition
-                .into_iter()
-                .zip(ages)
-                .filter_map(|(p, age)| age.map(|a| (p, now - a)))
-                .collect();
-            Case {
-                patches,
-                modules,
-                since,
-                now,
-                stall_after,
-            }
-        })
+        .prop_flat_map(
+            |(patches, extra_modules, reuse_names, now, back, stall_after)| {
+                let names: Vec<String> = match &patches {
+                    Ok(Some(p)) => p.iter().map(|p| p.name.clone()).collect(),
+                    _ => Vec::new(),
+                };
+                // Some loaded modules have a patch directory, some do not.
+                let mut modules: BTreeSet<String> = extra_modules;
+                if reuse_names {
+                    modules.extend(names.iter().take(2).cloned());
+                }
+                let in_transition: Vec<String> = match &patches {
+                    Ok(Some(p)) => p
+                        .iter()
+                        .filter(|p| p.transition == Some(true))
+                        .map(|p| p.name.clone())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let n = in_transition.len();
+                (
+                    Just(patches),
+                    Just(modules.into_iter().collect::<Vec<_>>()),
+                    // Ages on both sides of the stall limit, and often exactly on it.
+                    collection::vec(
+                        option::of(prop_oneof![
+                            Just(stall_after),
+                            Just(stall_after - 1),
+                            0..=back.min(now),
+                        ]),
+                        n,
+                    ),
+                    Just(in_transition),
+                    Just(now),
+                    Just(stall_after),
+                )
+            },
+        )
+        .prop_map(
+            |(patches, modules, ages, in_transition, now, stall_after)| {
+                let since = in_transition
+                    .into_iter()
+                    .zip(ages)
+                    .filter_map(|(p, age)| age.map(|a| (p, now - a)))
+                    .collect();
+                Case {
+                    patches,
+                    modules,
+                    since,
+                    now,
+                    stall_after,
+                }
+            },
+        )
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -376,7 +390,13 @@ proptest! {
 // Parsers that read the host
 
 fn flag_text() -> impl Strategy<Value = String> {
-    prop_oneof!["[01]", "[01][\n ]{0,2}", "[ \t]{0,2}[01]\n", "[x2-]{1,2}", Just(String::new())]
+    prop_oneof![
+        "[01]",
+        "[01][\n ]{0,2}",
+        "[ \t]{0,2}[01]\n",
+        "[x2-]{1,2}",
+        Just(String::new())
+    ]
 }
 
 fn expected_flag(s: &str) -> Option<bool> {
@@ -404,15 +424,21 @@ fn sys_patch() -> impl Strategy<Value = SysPatch> {
         option::of(flag_text()),
         option::of(prop_oneof!["[0-9]{1,3}\n", "x"]),
         // Object names never clash with a patch attribute file.
-        collection::btree_map("o_[a-z0-9]{0,6}", (option::of(flag_text()), 0usize..3), 0..3),
+        collection::btree_map(
+            "o_[a-z0-9]{0,6}",
+            (option::of(flag_text()), 0usize..3),
+            0..3,
+        ),
     )
-        .prop_map(|(enabled, transition, replace, stack_order, objects)| SysPatch {
-            enabled,
-            transition,
-            replace,
-            stack_order,
-            objects,
-        })
+        .prop_map(
+            |(enabled, transition, replace, stack_order, objects)| SysPatch {
+                enabled,
+                transition,
+                replace,
+                stack_order,
+                objects,
+            },
+        )
 }
 
 fn write_opt(p: &Path, v: &Option<String>) {
@@ -620,7 +646,12 @@ struct Poll {
 fn polls() -> impl Strategy<Value = Vec<Poll>> {
     collection::vec(
         (
-            0u64..3_000_000_000,
+            // Whole and half seconds often, so a transition's age lands exactly on the grace period.
+            prop_oneof![
+                Just(500_000_000u64),
+                Just(1_000_000_000u64),
+                0u64..3_000_000_000,
+            ],
             option::weighted(0.8, (0u8..2, 0i64..2)),
             collection::btree_set(1u32..6, 0..3),
         )
@@ -670,7 +701,11 @@ impl Model {
             return out;
         }
         let tids: Vec<u32> = p.blockers.iter().copied().collect();
-        let previous = self.reported.as_ref().filter(|(k, _)| *k == t).map(|(_, v)| v.clone());
+        let previous = self
+            .reported
+            .as_ref()
+            .filter(|(k, _)| *k == t)
+            .map(|(_, v)| v.clone());
         if previous.as_ref() == Some(&tids) || (previous.is_none() && tids.is_empty()) {
             return None;
         }
@@ -680,7 +715,14 @@ impl Model {
 }
 
 fn task(tid: u32, state: i64) -> Task {
-    Task { pid: tid, tid, comm: format!("t{tid}"), patch_state: state, wchan: "0".into(), stack: None }
+    Task {
+        pid: tid,
+        tid,
+        comm: format!("t{tid}"),
+        patch_state: state,
+        wchan: "0".into(),
+        stack: None,
+    }
 }
 
 proptest! {
@@ -824,16 +866,20 @@ fn klp_record() -> impl Strategy<Value = Record> {
         Just("klp_try_complete_transition"),
         Just("klp_init_transition"),
     ];
-    (function, option::of(prop_oneof![Just(0i64), -30i64..0, 1i64..3])).prop_map(|(f, ret)| Record::Klp {
-        function: f.to_string(),
-        ts_ns: 1,
-        wall_ns: 2,
-        pid: 3,
-        tid: 3,
-        comm: "insmod".into(),
-        target: None,
-        ret,
-    })
+    (
+        function,
+        option::of(prop_oneof![Just(0i64), -30i64..0, 1i64..3]),
+    )
+        .prop_map(|(f, ret)| Record::Klp {
+            function: f.to_string(),
+            ts_ns: 1,
+            wall_ns: 2,
+            pid: 3,
+            tid: 3,
+            comm: "insmod".into(),
+            target: None,
+            ret,
+        })
 }
 
 proptest! {

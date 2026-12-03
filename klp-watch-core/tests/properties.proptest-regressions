@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc dc72d372b9a8017f337f7c14594e9e2a0ee5b963f8a6e55c8d8cde25300fd358 # shrinks to seq = [Poll { advance_ns: 0, transition: Some((0, 1)), blockers: {} }, Poll { advance_ns: 2000000000, transition: Some((0, 1)), blockers: {1} }, Poll { advance_ns: 0, transition: Some((0, 0)), blockers: {} }], grace_s = 1

@@ -52,9 +52,21 @@ fn records(run: &Run) -> Vec<Record> {
 fn fixtures_are_whole_runs() {
     for run in &RUNS {
         let r = records(run);
-        assert!(matches!(r.first(), Some(Record::Start { kernel, .. }) if kernel == run.kernel), "{}", run.kernel);
-        assert!(matches!(r.last(), Some(Record::Stop { .. })), "{}", run.kernel);
-        assert!(r.iter().any(|x| matches!(x, Record::Klp { .. })), "{}", run.kernel);
+        assert!(
+            matches!(r.first(), Some(Record::Start { kernel, .. }) if kernel == run.kernel),
+            "{}",
+            run.kernel
+        );
+        assert!(
+            matches!(r.last(), Some(Record::Stop { .. })),
+            "{}",
+            run.kernel
+        );
+        assert!(
+            r.iter().any(|x| matches!(x, Record::Klp { .. })),
+            "{}",
+            run.kernel
+        );
     }
 }
 
@@ -122,7 +134,11 @@ fn event_alerts_match() {
                 _ => None,
             })
             .collect();
-        assert!(!computed.is_empty(), "{}: the run has a failed enable and a forced transition", run.kernel);
+        assert!(
+            !computed.is_empty(),
+            "{}: the run has a failed enable and a forced transition",
+            run.kernel
+        );
         assert_eq!(computed, logged, "{}", run.kernel);
     }
 }
@@ -149,18 +165,36 @@ fn alert_stream_is_well_formed() {
             let key = (code.clone(), patch.clone());
             match state {
                 AlertState::Firing => {
-                    assert_ne!(active.get(&key), Some(&severity), "{}: {code} fired twice", run.kernel);
+                    assert_ne!(
+                        active.get(&key),
+                        Some(&severity),
+                        "{}: {code} fired twice",
+                        run.kernel
+                    );
                     active.insert(key, severity);
                 }
                 AlertState::Resolved => {
-                    assert_eq!(active.remove(&key), Some(severity), "{}: {code} resolved", run.kernel);
-                    assert!(message.starts_with("resolved: "), "{}: {message}", run.kernel);
+                    assert_eq!(
+                        active.remove(&key),
+                        Some(severity),
+                        "{}: {code} resolved",
+                        run.kernel
+                    );
+                    assert!(
+                        message.starts_with("resolved: "),
+                        "{}: {message}",
+                        run.kernel
+                    );
                     resolutions += 1;
                 }
                 AlertState::Event => {}
             }
         }
-        assert!(resolutions > 0, "{}: the run resolves at least one condition", run.kernel);
+        assert!(
+            resolutions > 0,
+            "{}: the run resolves at least one condition",
+            run.kernel
+        );
     }
 }
 
@@ -175,7 +209,11 @@ fn agent_samples(prom: &str) -> BTreeMap<String, u64> {
     ];
     prom.lines()
         .filter(|l| !l.starts_with('#'))
-        .filter(|l| FAMILIES.iter().any(|f| l.split(['{', ' ']).next() == Some(*f)))
+        .filter(|l| {
+            FAMILIES
+                .iter()
+                .any(|f| l.split(['{', ' ']).next() == Some(*f))
+        })
         .map(|l| {
             let (series, v) = l.rsplit_once(' ').unwrap();
             (series.to_string(), v.parse().unwrap())
