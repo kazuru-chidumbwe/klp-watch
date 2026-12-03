@@ -161,8 +161,8 @@ sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom
 ```
 
 `--textfile` keeps the status metrics plus the agent's counters (`klp_watch_enable_failures_total`,
-`klp_watch_transitions_forced_total`, `klp_watch_alerts_total{code,severity}`, `klp_watch_ring_drops_total` and
-others). `--json-log` appends the plain JSON lines to a file for Wazuh, Filebeat and similar tools.
+`klp_watch_transitions_forced_total`, `klp_watch_alerts_total{code,severity}`, `klp_watch_ring_drops_total`,
+`klp_watch_ring_drops_read_errors_total` and others). `--json-log` appends the plain JSON lines to a file for Wazuh, Filebeat and similar tools.
 `contrib/systemd/klp-watch.service` runs the agent hardened, with a capability bounding set.
 
 ### Notifications
@@ -258,7 +258,7 @@ released:
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
 | `blocked` | the tasks holding up a transition changed | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`) |
 | `alert` | agent only: a condition fired or resolved, or a kernel event that is an alert by itself | `severity`, `code`, `patch`, `message`, `state` (`firing`, `resolved`, `event`) |
-| `stop` | last line | `events`, `drops` (events lost because the ring buffer was full), `malformed` |
+| `stop` | last line | `events`, `drops` (events lost because the ring buffer was full), `drops_unknown` (only when true: the last read of the drop counter failed, so `drops` is a lower bound), `malformed` |
 
 Times: `ts_ns` is `CLOCK_MONOTONIC` from the kernel at the moment the probe fired, so differences between events are
 exact durations. `wall_ns` is the same moment as wall time (nanoseconds since the Unix epoch): `ts_ns` plus the

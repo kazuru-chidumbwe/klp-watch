@@ -81,9 +81,16 @@ pub enum Record {
         events: u64,
         /// Events the eBPF program could not send because the ring buffer was full.
         drops: u64,
+        /// The last read of the drop counter failed, so `drops` is a lower bound (written only when true).
+        #[serde(default, skip_serializing_if = "is_false")]
+        drops_unknown: bool,
         /// Ring buffer records too short to be an event.
         malformed: u64,
     },
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Record {
@@ -257,6 +264,14 @@ mod tests {
                 wall_ns: 4,
                 events: 10,
                 drops: 0,
+                drops_unknown: false,
+                malformed: 0,
+            },
+            Record::Stop {
+                wall_ns: 5,
+                events: 10,
+                drops: 3,
+                drops_unknown: true,
                 malformed: 0,
             },
         ];

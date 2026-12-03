@@ -236,6 +236,9 @@ def common(watch):
     stop = watch[-1]
     if stop.get("drops", 0) or stop.get("malformed", 0):
         raise Fail("complete", f"stop reports drops={stop.get('drops')} malformed={stop.get('malformed')}")
+    # A failed read of the drop counter: the number of lost events is not known.
+    if stop.get("drops_unknown"):
+        raise Fail("complete", "stop reports the drop count as unknown (the last read of the counter failed)")
     klp = [r for r in watch if r["event"] == "klp"]
     if "events" in stop and stop["events"] != len(klp):
         raise Fail("output", f"stop counts {stop['events']} events, output has {len(klp)}")
@@ -508,6 +511,9 @@ def self_test():
     def drops(w):
         w[-1]["drops"] = 1
 
+    def drops_unknown(w):
+        w[-1]["drops_unknown"] = True
+
     def stale_sysfs(w):
         # klp-watch missed the removal: its last sysfs line still shows the patch.
         del w[[i for i, r in enumerate(w) if r["event"] == "sysfs"][1]]
@@ -518,7 +524,8 @@ def self_test():
             del w[i]
 
     cases = [(blind_sysfs, "sysfs-seen"), (drop, "missing"), (swap, "order"), (extra, "extra"), (late, "timing"), (bad_ret, "ret"),
-             (wrong_target, "target"), (no_try, "try-complete"), (drops, "complete"), (stale_sysfs, "sysfs")]
+             (wrong_target, "target"), (no_try, "try-complete"), (drops, "complete"),
+             (drops_unknown, "complete"), (stale_sysfs, "sysfs")]
     failures = []
     for mutate, check in cases:
         w = copy.deepcopy(watch)

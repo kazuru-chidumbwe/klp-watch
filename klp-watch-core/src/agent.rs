@@ -58,6 +58,13 @@ pub fn record_priority(r: &Record) -> u8 {
             attached: false, ..
         } => prio::WARNING,
         Record::Probe { .. } => prio::DEBUG,
+        // Lost or unreadable events make the run's record incomplete.
+        Record::Stop {
+            drops,
+            drops_unknown,
+            malformed,
+            ..
+        } if *drops > 0 || *drops_unknown || *malformed > 0 => prio::WARNING,
         _ => prio::INFO,
     }
 }
@@ -161,6 +168,46 @@ pub struct Counters {
     pub alerts: BTreeMap<(String, String), u64>,
     /// Events the eBPF program could not send (ring buffer full), from the DROPS map.
     pub ring_drops: u64,
+    /// Reads of the DROPS map that failed or went backwards (see [`DropCount`]).
+    pub ring_drops_read_errors: u64,
+}
+
+/// The ring buffer drop count as klp-watch knows it, merged from each read of the eBPF program's per-CPU counter.
+///
+/// The kernel's counters only grow, so the count never goes down: a read that fails, or that sums to less than an
+/// earlier read, keeps the last good value, is counted in `read_errors` and marks the count `unknown` until the next
+/// good read. A failed read is never taken as zero drops.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DropCount {
+    /// The highest sum read so far.
+    pub value: u64,
+    /// Reads that failed or went backwards.
+    pub read_errors: u64,
+    /// The last read failed or went backwards, so the kernel's count may be higher than `value`.
+    pub unknown: bool,
+}
+
+impl DropCount {
+    /// Merge one read. Returns the read's error, if any, for the caller to log.
+    pub fn update<E>(&mut self, read: Result<u64, E>) -> Option<E> {
+        match read {
+            Ok(v) if v >= self.value => {
+                self.value = v;
+                self.unknown = false;
+                None
+            }
+            Ok(_) => {
+                self.read_errors += 1;
+                self.unknown = true;
+                None
+            }
+            Err(e) => {
+                self.read_errors += 1;
+                self.unknown = true;
+                Some(e)
+            }
+        }
+    }
 }
 
 impl Counters {
@@ -246,6 +293,13 @@ impl Counters {
             "counter",
             "Kernel events lost because the eBPF ring buffer was full.",
             vec![(String::new(), self.ring_drops)],
+        );
+        family(
+            "klp_watch_ring_drops_read_errors_total",
+            "counter",
+            "Reads of the eBPF drop counter that failed or went backwards; after one, klp_watch_ring_drops_total \
+             keeps its last good value until a read succeeds.",
+            vec![(String::new(), self.ring_drops_read_errors)],
         );
         s
     }
@@ -388,5 +442,46 @@ mod tests {
         );
         assert!(text.contains("klp_watch_agent_ebpf 1\n"));
         assert!(c.prometheus("poll").contains("klp_watch_agent_ebpf 0\n"));
+    }
+
+    /// A failed read of the drop counter is never taken as zero drops: the count keeps its last good value, the
+    /// error is counted, and the count is marked unknown until a read succeeds again.
+    #[test]
+    fn failed_drop_read_keeps_the_count_and_is_counted() {
+        let mut d = DropCount::default();
+        assert_eq!(d.update::<&str>(Ok(5)), None);
+        assert_eq!((d.value, d.read_errors, d.unknown), (5, 0, false));
+        assert_eq!(d.update(Err("EBADF")), Some("EBADF"));
+        assert_eq!((d.value, d.read_errors, d.unknown), (5, 1, true));
+        // A sum below an earlier one cannot come from the kernel's growing counters.
+        assert_eq!(d.update::<&str>(Ok(3)), None);
+        assert_eq!((d.value, d.read_errors, d.unknown), (5, 2, true));
+        assert_eq!(d.update::<&str>(Ok(7)), None);
+        assert_eq!((d.value, d.read_errors, d.unknown), (7, 2, false));
+        let c = Counters {
+            ring_drops: d.value,
+            ring_drops_read_errors: d.read_errors,
+            ..Counters::default()
+        };
+        let text = c.prometheus("ebpf");
+        assert!(text.contains("klp_watch_ring_drops_total 7\n"));
+        assert!(text.contains("# TYPE klp_watch_ring_drops_read_errors_total counter\n"));
+        assert!(text.contains("klp_watch_ring_drops_read_errors_total 2\n"));
+    }
+
+    /// A run that lost events, or cannot say how many, ends with a warning, not an informational line.
+    #[test]
+    fn stop_with_lost_events_is_a_warning() {
+        let stop = |drops, drops_unknown, malformed| Record::Stop {
+            wall_ns: 0,
+            events: 1,
+            drops,
+            drops_unknown,
+            malformed,
+        };
+        assert_eq!(record_priority(&stop(0, false, 0)), prio::INFO);
+        assert_eq!(record_priority(&stop(1, false, 0)), prio::WARNING);
+        assert_eq!(record_priority(&stop(0, true, 0)), prio::WARNING);
+        assert_eq!(record_priority(&stop(0, false, 1)), prio::WARNING);
     }
 }

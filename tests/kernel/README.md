@@ -125,5 +125,5 @@ earlier labs:
 
 The oracle itself is tested first: `python3 oracle.py self-test` feeds it a correct transition and one
 mutation per check (a dropped event, a swapped pair, an extra event, a late event, a wrong return, a wrong
-direction, a missing completion attempt, a drop counter, a stale sysfs view), and each must fail at its own
-check. The runner bails out if it does not.
+direction, a missing completion attempt, a drop counter, a drop count marked unknown, a stale sysfs view), and each
+must fail at its own check. The runner bails out if it does not.

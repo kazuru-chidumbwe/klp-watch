@@ -506,8 +506,10 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 }
             }
             _ = status_tick.tick() => {
-                if let Some(t) = tracer.as_ref() {
-                    out.counters.ring_drops = t.dropped();
+                if let Some(t) = tracer.as_mut() {
+                    let d = t.dropped();
+                    out.counters.ring_drops = d.value;
+                    out.counters.ring_drops_read_errors = d.read_errors;
                 }
                 status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
             }
@@ -522,13 +524,15 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
             &mut |r: &Record| out.emit(r),
         );
     }
-    let drops = tracer.as_ref().map_or(0, |t| t.dropped());
-    out.counters.ring_drops = drops;
+    let d = tracer.as_mut().map(|t| t.dropped()).unwrap_or_default();
+    out.counters.ring_drops = d.value;
+    out.counters.ring_drops_read_errors = d.read_errors;
     status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
     out.emit(&Record::Stop {
         wall_ns: wall_now(),
         events,
-        drops,
+        drops: d.value,
+        drops_unknown: d.unknown,
         malformed,
     });
     Ok(())

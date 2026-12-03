@@ -10,6 +10,7 @@ use aya::{
 };
 use klp_watch_common::{DROPS_INDEX, PROBES};
 use klp_watch_core::{
+    agent::DropCount,
     clock,
     record::{self, Record},
     sysfs::{self, Snapshot},
@@ -143,6 +144,8 @@ struct Tracer {
     _ebpf: Ebpf,
     fd: AsyncFd<RingBuf<MapData>>,
     drops: PerCpuArray<MapData, u64>,
+    /// The drop count merged over every read; a failed read never resets it.
+    drop_count: DropCount,
 }
 
 /// Load the eBPF object, programs not yet loaded into the kernel.
@@ -203,17 +206,17 @@ impl Tracer {
             _ebpf: ebpf,
             fd,
             drops,
+            drop_count: DropCount::default(),
         })
     }
 
-    fn dropped(&self) -> u64 {
-        self.drops
-            .get(&DROPS_INDEX, 0)
-            .map(|v| v.iter().sum())
-            .unwrap_or_else(|e| {
-                warn!("read DROPS failed: {e}");
-                0
-            })
+    /// Read the drop counter and merge it into the running count (see `DropCount`).
+    fn dropped(&mut self) -> DropCount {
+        let read = self.drops.get(&DROPS_INDEX, 0).map(|v| v.iter().sum());
+        if let Some(e) = self.drop_count.update(read) {
+            warn!("read DROPS failed: {e}");
+        }
+        self.drop_count
     }
 }
 
@@ -301,10 +304,12 @@ async fn main() -> anyhow::Result<()> {
     // Events that arrived after the last wake-up.
     drain(tracer.fd.get_mut(), &mut events, &mut malformed, &mut out);
     check_sysfs(&mut snapshot, &mut out);
+    let d = tracer.dropped();
     out(&Record::Stop {
         wall_ns: wall_now(),
         events,
-        drops: tracer.dropped(),
+        drops: d.value,
+        drops_unknown: d.unknown,
         malformed,
     });
     Ok(())
