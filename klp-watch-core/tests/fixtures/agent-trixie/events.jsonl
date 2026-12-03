@@ -1,0 +1,67 @@
+{"event":"start","version":"0.2.0-dev","kernel":"6.12.118+deb13-amd64","wall_ns":1795956437504819624}
+{"event":"probe","function":"klp_enable_patch","program":"on_enable_patch","on_return":false,"attached":true}
+{"event":"probe","function":"klp_enable_patch","program":"on_enable_patch_ret","on_return":true,"attached":true}
+{"event":"probe","function":"klp_init_transition","program":"on_init_transition","on_return":false,"attached":true}
+{"event":"probe","function":"klp_start_transition","program":"on_start_transition","on_return":false,"attached":true}
+{"event":"probe","function":"klp_try_complete_transition","program":"on_try_complete_transition","on_return":false,"attached":true}
+{"event":"probe","function":"klp_complete_transition","program":"on_complete_transition","on_return":false,"attached":true}
+{"event":"probe","function":"klp_force_transition","program":"on_force_transition","on_return":false,"attached":true}
+{"event":"probe","function":"klp_reverse_transition","program":"on_reverse_transition","on_return":false,"attached":true}
+{"event":"probe","function":"klp_cancel_transition","program":"on_cancel_transition","on_return":false,"attached":true}
+{"event":"klp","function":"klp_enable_patch","ts_ns":75264884251,"wall_ns":1795956440396553722,"pid":800,"tid":800,"comm":"insmod"}
+{"event":"sysfs","wall_ns":1795956440397088295,"patch":"livepatch_sample","present":true,"enabled":"0","transition":"0"}
+{"event":"klp","function":"klp_init_transition","ts_ns":75266147901,"wall_ns":1795956440397817361,"pid":800,"tid":800,"comm":"insmod","target":"patched"}
+{"event":"sysfs","wall_ns":1795956440398210913,"patch":"livepatch_sample","present":true,"enabled":"0","transition":"1"}
+{"event":"klp","function":"klp_start_transition","ts_ns":75270114316,"wall_ns":1795956440401783767,"pid":800,"tid":800,"comm":"insmod"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":75299264639,"wall_ns":1795956440430934078,"pid":800,"tid":800,"comm":"insmod"}
+{"event":"sysfs","wall_ns":1795956440431060788,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"1"}
+{"event":"alert","wall_ns":1795956440516314889,"severity":"warning","code":"in-transition","patch":"livepatch_sample","message":"livepatch_sample is patching, for 0 s so far","state":"firing"}
+{"event":"klp","function":"klp_complete_transition","ts_ns":75491832410,"wall_ns":1795956440623501864,"pid":800,"tid":800,"comm":"insmod"}
+{"event":"klp","function":"klp_enable_patch","ts_ns":75493314128,"wall_ns":1795956440624983596,"pid":800,"tid":800,"comm":"insmod","ret":0}
+{"event":"sysfs","wall_ns":1795956440625118579,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"0"}
+{"event":"alert","wall_ns":1795956441516438371,"severity":"warning","code":"in-transition","patch":"livepatch_sample","message":"resolved: livepatch_sample is patching, for 0 s so far","state":"resolved"}
+{"event":"klp","function":"klp_init_transition","ts_ns":77528693571,"wall_ns":1795956442660363088,"pid":808,"tid":808,"comm":"tee","target":"unpatched"}
+{"event":"klp","function":"klp_start_transition","ts_ns":77528802782,"wall_ns":1795956442660472299,"pid":808,"tid":808,"comm":"tee"}
+{"event":"sysfs","wall_ns":1795956442661062608,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"1"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":77557758107,"wall_ns":1795956442689427551,"pid":808,"tid":808,"comm":"tee"}
+{"event":"sysfs","wall_ns":1795956442689557836,"patch":"livepatch_sample","present":true,"enabled":"0","transition":"1"}
+{"event":"alert","wall_ns":1795956443517064035,"severity":"warning","code":"in-transition","patch":"livepatch_sample","message":"livepatch_sample is unpatching, for 0 s so far","state":"firing"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":79080296453,"wall_ns":1795956444211965931,"pid":10,"tid":10,"comm":"kworker/0:1"}
+{"event":"klp","function":"klp_complete_transition","ts_ns":79284476873,"wall_ns":1795956444416146311,"pid":10,"tid":10,"comm":"kworker/0:1"}
+{"event":"sysfs","wall_ns":1795956444512142627,"patch":"livepatch_sample","present":false}
+{"event":"alert","wall_ns":1795956444516223002,"severity":"warning","code":"module-without-patch","patch":"livepatch_sample","message":"live patch module livepatch_sample is loaded but has no active patch (disabled or replaced, not unloaded)","state":"firing"}
+{"event":"alert","wall_ns":1795956444516223002,"severity":"warning","code":"in-transition","patch":"livepatch_sample","message":"resolved: livepatch_sample is unpatching, for 0 s so far","state":"resolved"}
+{"event":"alert","wall_ns":1795956448516309581,"severity":"warning","code":"module-without-patch","patch":"livepatch_sample","message":"resolved: live patch module livepatch_sample is loaded but has no active patch (disabled or replaced, not unloaded)","state":"resolved"}
+{"event":"klp","function":"klp_enable_patch","ts_ns":85616355431,"wall_ns":1795956450748024890,"pid":839,"tid":839,"comm":"insmod"}
+{"event":"sysfs","wall_ns":1795956450748398667,"patch":"test_klp_callbacks_demo","present":true,"enabled":"0","transition":"0"}
+{"event":"klp","function":"klp_init_transition","ts_ns":85617954873,"wall_ns":1795956450749624329,"pid":839,"tid":839,"comm":"insmod","target":"patched"}
+{"event":"sysfs","wall_ns":1795956450750093622,"patch":"test_klp_callbacks_demo","present":true,"enabled":"0","transition":"1"}
+{"event":"klp","function":"klp_start_transition","ts_ns":85624690917,"wall_ns":1795956450756360362,"pid":839,"tid":839,"comm":"insmod"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":85652064146,"wall_ns":1795956450783733589,"pid":839,"tid":839,"comm":"insmod"}
+{"event":"sysfs","wall_ns":1795956450783812347,"patch":"test_klp_callbacks_demo","present":true,"enabled":"1","transition":"1"}
+{"event":"klp","function":"klp_enable_patch","ts_ns":85652242875,"wall_ns":1795956450783912312,"pid":839,"tid":839,"comm":"insmod","ret":0}
+{"event":"alert","wall_ns":1795956451516551187,"severity":"warning","code":"in-transition","patch":"test_klp_callbacks_demo","message":"test_klp_callbacks_demo is patching, for 0 s so far","state":"firing"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":87080340812,"wall_ns":1795956452212010283,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":88072279528,"wall_ns":1795956453203948996,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"blocked","wall_ns":1795956453529150268,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":2000,"tasks":[{"pid":59,"tid":59,"comm":"kworker/3:1+events","patch_state":0,"wchan":"msleep"}]}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":89064256300,"wall_ns":1795956454195925773,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":90056307266,"wall_ns":1795956455187976734,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":91048306291,"wall_ns":1795956456179975795,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"alert","wall_ns":1795956456524515014,"severity":"critical","code":"transition-stalled","patch":"test_klp_callbacks_demo","message":"test_klp_callbacks_demo has been patching for 5 s (limit 5 s); some tasks have not switched","state":"firing"}
+{"event":"alert","wall_ns":1795956456524515014,"severity":"warning","code":"in-transition","patch":"test_klp_callbacks_demo","message":"resolved: test_klp_callbacks_demo is patching, for 4 s so far","state":"resolved"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":92072295739,"wall_ns":1795956457203965213,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":93064420128,"wall_ns":1795956458196089611,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":94056218880,"wall_ns":1795956459187888352,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_force_transition","ts_ns":94681885921,"wall_ns":1795956459813555439,"pid":844,"tid":844,"comm":"tee"}
+{"event":"alert","wall_ns":1795956459813817242,"severity":"warning","code":"transition-forced","message":"a live patch transition was forced: tasks were switched without the consistency check","state":"event"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":95048345365,"wall_ns":1795956460180014835,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"klp","function":"klp_complete_transition","ts_ns":95251019169,"wall_ns":1795956460382688616,"pid":40,"tid":40,"comm":"kworker/3:0"}
+{"event":"alert","wall_ns":1795956460516277207,"severity":"critical","code":"transition-stalled","patch":"test_klp_callbacks_demo","message":"resolved: test_klp_callbacks_demo has been patching for 8 s (limit 5 s); some tasks have not switched","state":"resolved"}
+{"event":"sysfs","wall_ns":1795956460516689051,"patch":"test_klp_callbacks_demo","present":true,"enabled":"1","transition":"0"}
+{"event":"blocked","wall_ns":1795956460516711046,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":0,"tasks":[]}
+{"event":"klp","function":"klp_enable_patch","ts_ns":98394611499,"wall_ns":1795956463526281011,"pid":868,"tid":868,"comm":"insmod"}
+{"event":"sysfs","wall_ns":1795956463526976930,"patch":"klpw_fail","present":true,"enabled":"0","transition":"0"}
+{"event":"klp","function":"klp_enable_patch","ts_ns":98396644292,"wall_ns":1795956463528313740,"pid":868,"tid":868,"comm":"insmod","ret":-22}
+{"event":"alert","wall_ns":1795956463528496228,"severity":"critical","code":"enable-failed","message":"a live patch failed to enable: klp_enable_patch returned -22","state":"event"}
+{"event":"sysfs","wall_ns":1795956463528678423,"patch":"klpw_fail","present":false}
+{"event":"stop","wall_ns":1795956466621776681,"events":29,"drops":0,"malformed":0}

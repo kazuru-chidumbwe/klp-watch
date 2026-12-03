@@ -1,0 +1,56 @@
+# HELP klp_watch_status Live patch status: 0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN.
+# TYPE klp_watch_status gauge
+klp_watch_status 0
+# HELP klp_watch_status_time_seconds When klp-watch status last ran, seconds since the epoch.
+# TYPE klp_watch_status_time_seconds gauge
+klp_watch_status_time_seconds 1795956411
+# HELP klp_watch_livepatch_sysfs 1 if /sys/kernel/livepatch exists.
+# TYPE klp_watch_livepatch_sysfs gauge
+klp_watch_livepatch_sysfs 1
+# HELP klp_watch_kernel_tainted_livepatch Kernel taint K: a live patch was applied since boot (sticky until reboot).
+# TYPE klp_watch_kernel_tainted_livepatch gauge
+klp_watch_kernel_tainted_livepatch 1
+# HELP klp_watch_patch_enabled 1 if the patch is enabled.
+# TYPE klp_watch_patch_enabled gauge
+klp_watch_patch_enabled{patch="test_klp_callbacks_demo"} 1
+# HELP klp_watch_patch_transition 1 while the patch is in transition.
+# TYPE klp_watch_patch_transition gauge
+klp_watch_patch_transition{patch="test_klp_callbacks_demo"} 0
+# HELP klp_watch_patch_transition_seconds Seconds the patch has been in transition, from the state file.
+# TYPE klp_watch_patch_transition_seconds gauge
+# HELP klp_watch_patch_replace 1 for a cumulative (replace) patch; absent before Linux 6.11.
+# TYPE klp_watch_patch_replace gauge
+# HELP klp_watch_object_patched 1 if the object is patched; 0 is normal when the target module is not loaded. Absent before Linux 6.1.
+# TYPE klp_watch_object_patched gauge
+# HELP klp_watch_module_without_patch A live patch module that is loaded but has no active patch (disabled or replaced, not unloaded).
+# TYPE klp_watch_module_without_patch gauge
+# HELP klp_watch_agent_up 1 while klp-watch agent writes this file.
+# TYPE klp_watch_agent_up gauge
+klp_watch_agent_up 1
+# HELP klp_watch_agent_ebpf 1 if the agent traces with eBPF, 0 if it only polls sysfs.
+# TYPE klp_watch_agent_ebpf gauge
+klp_watch_agent_ebpf 1
+# HELP klp_watch_kernel_events_total Probed live patch kernel functions that ran, by function.
+# TYPE klp_watch_kernel_events_total counter
+klp_watch_kernel_events_total{function="klp_complete_transition"} 3
+klp_watch_kernel_events_total{function="klp_enable_patch"} 6
+klp_watch_kernel_events_total{function="klp_force_transition"} 1
+klp_watch_kernel_events_total{function="klp_init_transition"} 3
+klp_watch_kernel_events_total{function="klp_start_transition"} 3
+klp_watch_kernel_events_total{function="klp_try_complete_transition"} 13
+# HELP klp_watch_enable_failures_total Calls of klp_enable_patch that returned an error.
+# TYPE klp_watch_enable_failures_total counter
+klp_watch_enable_failures_total 1
+# HELP klp_watch_transitions_forced_total Forced live patch transitions (klp_force_transition).
+# TYPE klp_watch_transitions_forced_total counter
+klp_watch_transitions_forced_total 1
+# HELP klp_watch_alerts_total Alerts raised by the agent, by code and severity.
+# TYPE klp_watch_alerts_total counter
+klp_watch_alerts_total{code="enable-failed",severity="critical"} 1
+klp_watch_alerts_total{code="in-transition",severity="warning"} 2
+klp_watch_alerts_total{code="module-without-patch",severity="warning"} 1
+klp_watch_alerts_total{code="transition-forced",severity="warning"} 1
+klp_watch_alerts_total{code="transition-stalled",severity="critical"} 1
+# HELP klp_watch_ring_drops_total Kernel events lost because the eBPF ring buffer was full.
+# TYPE klp_watch_ring_drops_total counter
+klp_watch_ring_drops_total 0
