@@ -839,13 +839,19 @@ mod tests {
         let there = d.path().join("klp-watch.prom");
         assert_eq!(missing_textfile_dir(&there), None);
         let gone = d.path().join("node-exporter").join("klp-watch.prom");
-        assert_eq!(missing_textfile_dir(&gone), Some(d.path().join("node-exporter").as_path()));
+        assert_eq!(
+            missing_textfile_dir(&gone),
+            Some(d.path().join("node-exporter").as_path())
+        );
         // A bare file name lives in the working directory, which exists.
         assert_eq!(missing_textfile_dir(Path::new("klp-watch.prom")), None);
         // A file where the folder should be is not a folder.
         let file = d.path().join("plain");
         fs::write(&file, "").unwrap();
-        assert_eq!(missing_textfile_dir(&file.join("klp-watch.prom")), Some(file.as_path()));
+        assert_eq!(
+            missing_textfile_dir(&file.join("klp-watch.prom")),
+            Some(file.as_path())
+        );
     }
 
     #[test]
