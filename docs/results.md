@@ -63,8 +63,9 @@ Oracle Ksplice does not use the kernel's livepatch interface: on Oracle Linux 9.
 
 ## Kernel test suite (`tests/kernel/`)
 
-`sudo tests/kernel/run-tests.sh` in a throwaway KVM guest, both modes, at commit 4e3c47d, 1 Dec 2026. The
-oracle checks klp-watch against the kernel's own log and sysfs (see `tests/kernel/README.md`).
+`sudo tests/kernel/run-tests.sh` in a throwaway KVM guest, both modes, 1 Dec 2026, on the code of commit c9f9b5f (the
+run was made before the branch was rebased onto main; the rebase changed only the community files). The oracle
+checks klp-watch against the kernel's own log and sysfs (see `tests/kernel/README.md`).
 
 | Kernel | Distribution | Pass | Fail | Expected failure | Worst calibrated gap | Enable lead |
 | --- | --- | --- | --- | --- | --- | --- |
