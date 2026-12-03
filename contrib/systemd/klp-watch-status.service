@@ -18,7 +18,8 @@ RuntimeDirectoryPreserve=yes
 # status reads sysfs and /proc only
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/var/lib/prometheus/node-exporter
+# "-": a host without node_exporter has no such folder; the unit must still start (klp-watch then skips metrics).
+ReadWritePaths=-/var/lib/prometheus/node-exporter
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes

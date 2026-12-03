@@ -16,7 +16,7 @@ use klp_watch_core::{
     clock,
     notify::{self, Alert as NotifyAlert, Notifier, Policy, Target},
     record::{self, Record},
-    status::{self, Inputs, Severity},
+    status::{self, Inputs, Severity, TextfileGate, TextfileNote},
     sysfs::Snapshot,
     tasks::{self, BlockTracker},
 };
@@ -311,6 +311,7 @@ fn status_round(
     out: &mut Output,
     alerts: &mut AlertTracker,
     since: &mut BTreeMap<String, u64>,
+    gate: &mut TextfileGate,
     source: &str,
 ) {
     let now = now_secs();
@@ -331,10 +332,23 @@ fn status_round(
         out.emit(&a);
     }
     if let Some(path) = &o.textfile {
-        let text = report.prometheus() + &out.counters.prometheus(source);
-        if let Err(e) = status::write_atomic(path, &text) {
-            // Reported once per round; the stale-metrics alert rule catches a lasting failure.
-            log::warn!("write {}: {e}", path.display());
+        // A missing folder (no node_exporter on this host) is logged once, not every round, and the agent
+        // starts writing when the folder appears.
+        let (write, note) = gate.check(path);
+        match note {
+            Some(TextfileNote::Missing) => log::warn!(
+                "{} does not exist, so metrics are not written until it does (no node_exporter textfile collector here?)",
+                path.parent().unwrap_or(path).display()
+            ),
+            Some(TextfileNote::Back) => log::info!("writing metrics to {} again", path.display()),
+            None => {}
+        }
+        if write {
+            let text = report.prometheus() + &out.counters.prometheus(source);
+            if let Err(e) = status::write_atomic(path, &text) {
+                // Reported once per round; the stale-metrics alert rule catches a lasting failure.
+                log::warn!("write {}: {e}", path.display());
+            }
         }
     }
 }
@@ -416,7 +430,8 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     check_sysfs(&mut snapshot, &mut |r: &Record| out.emit(r));
     let mut alerts = AlertTracker::new();
     let mut since = BTreeMap::new();
-    status_round(&o, &mut out, &mut alerts, &mut since, source);
+    let mut gate = TextfileGate::default();
+    status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
 
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -462,7 +477,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 if let Some(t) = tracer.as_ref() {
                     out.counters.ring_drops = t.dropped();
                 }
-                status_round(&o, &mut out, &mut alerts, &mut since, source);
+                status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
             }
         }
     }
@@ -477,7 +492,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     }
     let drops = tracer.as_ref().map_or(0, |t| t.dropped());
     out.counters.ring_drops = drops;
-    status_round(&o, &mut out, &mut alerts, &mut since, source);
+    status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
     out.emit(&Record::Stop {
         wall_ns: wall_now(),
         events,

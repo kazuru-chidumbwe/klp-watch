@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: on a host without node_exporter, `klp-watch.service` failed at start ("Failed to set up mount namespacing",
+  status 226/NAMESPACE) and restarted every 5 seconds, because `ReadWritePaths=` named
+  `/var/lib/prometheus/node-exporter`, which does not exist there. Both units now mark the folder optional, and
+  `klp-watch status` and the agent skip metrics while the textfile's folder is missing (the agent says so once, not
+  every round, and starts writing when the folder appears). Other write errors still fail as before.
+
 - `klp-watch doctor`: what klp-watch can do on this kernel and why not. Checks live patch support, lockdown, how
   kprobes attach, privileges, each probe (attached as root, looked up in `/proc/kallsyms` otherwise) and
   `patch_state`; names known quirks (Ksplice, forced transitions before Linux 5.18, kernel options kpatch-build

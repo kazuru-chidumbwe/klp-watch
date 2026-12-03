@@ -102,9 +102,18 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         stall_after,
     });
     if let Some(path) = &textfile {
-        // A check that cannot write its metrics must say so: the alert rules would go stale silently.
-        status::write_atomic(path, &report.prometheus())
-            .with_context(|| format!("write {}", path.display()))?;
+        if let Some(dir) = status::missing_textfile_dir(path) {
+            // No textfile collector on this host (node_exporter not installed): say so, but the check itself
+            // still reports the live patch state and exits by it.
+            eprintln!(
+                "klp-watch: {} does not exist, so metrics are not written (no node_exporter textfile collector here?)",
+                dir.display()
+            );
+        } else {
+            // A check that cannot write its metrics must say so: the alert rules would go stale silently.
+            status::write_atomic(path, &report.prometheus())
+                .with_context(|| format!("write {}", path.display()))?;
+        }
     }
     match format {
         Format::Text => print!("{}", report.text()),

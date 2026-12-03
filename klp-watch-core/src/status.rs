@@ -552,6 +552,44 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 
+/// The folder of a textfile path, when that folder does not exist. node_exporter's textfile folder exists only
+/// where node_exporter is installed, so a missing folder means the host has no textfile collector: metrics are
+/// skipped, not reported as a failed write. Any other write error still counts as one.
+pub fn missing_textfile_dir(path: &Path) -> Option<&Path> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty())?;
+    (!dir.is_dir()).then_some(dir)
+}
+
+/// What changed about the textfile folder since the last round.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextfileNote {
+    /// The folder is missing (first round, or it was removed): metrics are skipped until it exists.
+    Missing,
+    /// The folder exists again after being missing: metrics are written from this round on.
+    Back,
+}
+
+/// Decides, round by round, whether the agent writes its textfile, and reports only changes, so a host without
+/// node_exporter logs one line instead of one per round.
+#[derive(Debug, Default)]
+pub struct TextfileGate {
+    missing: bool,
+}
+
+impl TextfileGate {
+    /// Returns whether to write this round, and a note when the folder went missing or came back.
+    pub fn check(&mut self, path: &Path) -> (bool, Option<TextfileNote>) {
+        let missing = missing_textfile_dir(path).is_some();
+        let note = match (self.missing, missing) {
+            (false, true) => Some(TextfileNote::Missing),
+            (true, false) => Some(TextfileNote::Back),
+            _ => None,
+        };
+        self.missing = missing;
+        (!missing, note)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -793,5 +831,39 @@ mod tests {
         assert_eq!(tainted_livepatch(&p), Some(true));
         fs::write(&p, "4096\n").unwrap();
         assert_eq!(tainted_livepatch(&p), Some(false));
+    }
+
+    #[test]
+    fn missing_textfile_dir_only_for_a_missing_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let there = d.path().join("klp-watch.prom");
+        assert_eq!(missing_textfile_dir(&there), None);
+        let gone = d.path().join("node-exporter").join("klp-watch.prom");
+        assert_eq!(missing_textfile_dir(&gone), Some(d.path().join("node-exporter").as_path()));
+        // A bare file name lives in the working directory, which exists.
+        assert_eq!(missing_textfile_dir(Path::new("klp-watch.prom")), None);
+        // A file where the folder should be is not a folder.
+        let file = d.path().join("plain");
+        fs::write(&file, "").unwrap();
+        assert_eq!(missing_textfile_dir(&file.join("klp-watch.prom")), Some(file.as_path()));
+    }
+
+    #[test]
+    fn textfile_gate_reports_changes_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("node-exporter");
+        let path = dir.join("klp-watch.prom");
+        let mut g = TextfileGate::default();
+        assert_eq!(g.check(&path), (false, Some(TextfileNote::Missing)));
+        assert_eq!(g.check(&path), (false, None));
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(g.check(&path), (true, Some(TextfileNote::Back)));
+        assert_eq!(g.check(&path), (true, None));
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(g.check(&path), (false, Some(TextfileNote::Missing)));
+        // A folder that exists from the start needs no note.
+        let mut h = TextfileGate::default();
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(h.check(&path), (true, None));
     }
 }

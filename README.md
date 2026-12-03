@@ -131,6 +131,9 @@ The transition clock is kept between runs in `/run/klp-watch/status-state.json` 
 `--json` prints one JSON object (`"schema": 1`). `--textfile FILE` also writes Prometheus metrics, atomically, for
 the node_exporter textfile collector, including the running kernel (`klp_watch_kernel_info{release}`). Attributes an older kernel does not have (`patched` before 6.1, `replace`
 before 6.11, `stack_order` before 6.14) are absent, never reported as 0.
+If the textfile's folder does not exist (a host without node_exporter), metrics are skipped with a note on
+standard error, and the check still reports and exits by the live patch state; the agent logs this once and starts
+writing metrics when the folder appears. Any other write error still fails.
 
 `contrib/systemd/klp-watch-status.{service,timer}` run it every minute; a CRITICAL or UNKNOWN result fails the unit,
 so any monitoring of failed systemd units alerts.
