@@ -579,20 +579,36 @@ proptest! {
 }
 
 proptest! {
-    /// The first sighting of each patch in transition is kept; patches no longer in transition drop out.
+    /// The first sighting of each patch in transition is kept; patches no longer in transition drop out. The
+    /// earlier clock holds some of the listed patches (seen before or not) and some patches no longer listed.
     #[test]
     fn transition_since_keeps_first_sightings(
-        list in patches(),
-        previous in collection::btree_map(name(), 0u64..100, 0..4),
+        (list, previous) in patches()
+            .prop_flat_map(|list| {
+                let n = list.len();
+                (Just(list), collection::vec(option::of(0u64..100), n), collection::btree_map(name(), 0u64..100, 0..3))
+            })
+            .prop_map(|(list, seen, mut previous)| {
+                for (p, s) in list.iter().zip(seen) {
+                    match s {
+                        Some(t) => { previous.insert(p.name.clone(), t); }
+                        None => { previous.remove(&p.name); }
+                    }
+                }
+                (list, previous)
+            }),
         now in 100u64..200,
     ) {
         let got = status::transition_since(&previous, &list, now);
-        let want: BTreeMap<String, u64> = list
-            .iter()
-            .filter(|p| p.transition == Some(true))
-            .map(|p| (p.name.clone(), *previous.get(&p.name).unwrap_or(&now)))
-            .collect();
-        prop_assert_eq!(got, want);
+        let in_transition: BTreeSet<&String> =
+            list.iter().filter(|p| p.transition == Some(true)).map(|p| &p.name).collect();
+        prop_assert_eq!(got.keys().collect::<BTreeSet<_>>(), in_transition);
+        for (name, since) in &got {
+            match previous.get(name) {
+                Some(first) => prop_assert_eq!(since, first, "{} was seen before", name),
+                None => prop_assert_eq!(*since, now, "{} is new", name),
+            }
+        }
     }
 
     /// Applying the changes `diff` reports to the old snapshot gives the new one, and a snapshot has no changes
