@@ -560,24 +560,29 @@ pub fn missing_textfile_dir(path: &Path) -> Option<&Path> {
     (!dir.is_dir()).then_some(dir)
 }
 
-/// What changed about the textfile folder since the last round.
+/// What changed about the textfile since the last round.
 #[derive(Debug, PartialEq, Eq)]
 pub enum TextfileNote {
     /// The folder is missing (first round, or it was removed): metrics are skipped until it exists.
     Missing,
     /// The folder exists again after being missing: metrics are written from this round on.
     Back,
+    /// A write failed, for a reason other than the last failure (the error text).
+    Failed(String),
+    /// A write succeeded after failures.
+    Recovered,
 }
 
-/// Decides, round by round, whether the agent writes its textfile, and reports only changes, so a host without
-/// node_exporter logs one line instead of one per round.
+/// Decides, round by round, whether the agent writes its textfile, and reports only changes: a host without
+/// node_exporter, or a write that keeps failing for the same reason, logs one line instead of one per round.
 #[derive(Debug, Default)]
 pub struct TextfileGate {
     missing: bool,
+    failing: Option<String>,
 }
 
 impl TextfileGate {
-    /// Returns whether to write this round, and a note when the folder went missing or came back.
+    /// Before a round's write: whether to write, and a note when the folder went missing or came back.
     pub fn check(&mut self, path: &Path) -> (bool, Option<TextfileNote>) {
         let missing = missing_textfile_dir(path).is_some();
         let note = match (self.missing, missing) {
@@ -587,6 +592,20 @@ impl TextfileGate {
         };
         self.missing = missing;
         (!missing, note)
+    }
+
+    /// After a round's write: a note when the write starts failing, fails for a new reason, or works again.
+    pub fn written(&mut self, result: Result<(), String>) -> Option<TextfileNote> {
+        match (result, self.failing.take()) {
+            (Ok(()), None) => None,
+            (Ok(()), Some(_)) => Some(TextfileNote::Recovered),
+            (Err(e), last) => {
+                let note =
+                    (last.as_deref() != Some(e.as_str())).then(|| TextfileNote::Failed(e.clone()));
+                self.failing = Some(e);
+                note
+            }
+        }
     }
 }
 
@@ -871,5 +890,28 @@ mod tests {
         let mut h = TextfileGate::default();
         fs::create_dir(&dir).unwrap();
         assert_eq!(h.check(&path), (true, None));
+    }
+
+    #[test]
+    fn textfile_gate_reports_each_write_failure_once() {
+        let mut g = TextfileGate::default();
+        assert_eq!(g.written(Ok(())), None);
+        let rofs = "Read-only file system (os error 30)".to_string();
+        assert_eq!(
+            g.written(Err(rofs.clone())),
+            Some(TextfileNote::Failed(rofs.clone()))
+        );
+        assert_eq!(g.written(Err(rofs.clone())), None);
+        let full = "No space left on device (os error 28)".to_string();
+        assert_eq!(
+            g.written(Err(full.clone())),
+            Some(TextfileNote::Failed(full))
+        );
+        assert_eq!(g.written(Ok(())), Some(TextfileNote::Recovered));
+        assert_eq!(g.written(Ok(())), None);
+        assert_eq!(
+            g.written(Err(rofs.clone())),
+            Some(TextfileNote::Failed(rofs))
+        );
     }
 }

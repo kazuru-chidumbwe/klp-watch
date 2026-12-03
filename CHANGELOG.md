@@ -5,8 +5,14 @@
 - Fix: on a host without node_exporter, `klp-watch.service` failed at start ("Failed to set up mount namespacing",
   status 226/NAMESPACE) and restarted every 5 seconds, because `ReadWritePaths=` named
   `/var/lib/prometheus/node-exporter`, which does not exist there. Both units now mark the folder optional, and
-  `klp-watch status` and the agent skip metrics while the textfile's folder is missing (the agent says so once, not
-  every round, and starts writing when the folder appears). Other write errors still fail as before.
+  `klp-watch status` and the agent skip metrics while the textfile's folder is missing. `status` notes it on
+  standard error and still exits by the live patch state; other write errors still fail it.
+- Fix: the agent's notes about its metrics file never reached the journal (they went through a logger that shows
+  errors only by default). They are now standard-error lines with a journald priority: a missing folder and a
+  failing write are each reported once when they start and once when they end, not every round. Under the unit, a
+  textfile folder created after the agent started stays read-only for it; the note says to restart
+  `klp-watch.service`.
+- Warnings from `klp-watch` (trace mode), such as a probe that fails to attach, now show without `RUST_LOG`.
 
 - `klp-watch doctor`: what klp-watch can do on this kernel and why not. Checks live patch support, lockdown, how
   kprobes attach, privileges, each probe (attached as root, looked up in `/proc/kallsyms` otherwise) and

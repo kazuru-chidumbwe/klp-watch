@@ -296,6 +296,42 @@ impl Output {
             self.emit(&alert);
         }
     }
+
+    /// A note about the agent's own metrics file, on standard error with a journald priority. It is about the
+    /// agent, not about live patches, so it is not a JSON line and is not sent to notification targets.
+    fn note(&self, path: &Path, n: &TextfileNote) {
+        let dir = path.parent().unwrap_or(path).display();
+        let (prio, text) = match n {
+            TextfileNote::Missing => (
+                agent::prio::WARNING,
+                format!(
+                    "{dir} does not exist, so metrics are not written (no node_exporter textfile collector here?); \
+                     under systemd, restart klp-watch.service once it exists"
+                ),
+            ),
+            TextfileNote::Back => (
+                agent::prio::NOTICE,
+                format!("{dir} exists again; writing metrics to {}", path.display()),
+            ),
+            TextfileNote::Failed(e) => (
+                agent::prio::WARNING,
+                format!(
+                    "cannot write {}: {e}; under systemd a folder created after the start stays read-only for the \
+                     service until klp-watch.service is restarted",
+                    path.display()
+                ),
+            ),
+            TextfileNote::Recovered => (
+                agent::prio::NOTICE,
+                format!("writing metrics to {} again", path.display()),
+            ),
+        };
+        if self.priority {
+            eprintln!("<{prio}>klp-watch: {text}");
+        } else {
+            eprintln!("klp-watch: {text}");
+        }
+    }
 }
 
 fn now_secs() -> u64 {
@@ -332,22 +368,18 @@ fn status_round(
         out.emit(&a);
     }
     if let Some(path) = &o.textfile {
-        // A missing folder (no node_exporter on this host) is logged once, not every round, and the agent
-        // starts writing when the folder appears.
+        // A missing folder (no node_exporter on this host) and a write that keeps failing are each reported
+        // once, when they start and when they end, not every round; the stale-metrics alert rule catches a
+        // lasting failure.
         let (write, note) = gate.check(path);
-        match note {
-            Some(TextfileNote::Missing) => log::warn!(
-                "{} does not exist, so metrics are not written until it does (no node_exporter textfile collector here?)",
-                path.parent().unwrap_or(path).display()
-            ),
-            Some(TextfileNote::Back) => log::info!("writing metrics to {} again", path.display()),
-            None => {}
+        if let Some(n) = note {
+            out.note(path, &n);
         }
         if write {
             let text = report.prometheus() + &out.counters.prometheus(source);
-            if let Err(e) = status::write_atomic(path, &text) {
-                // Reported once per round; the stale-metrics alert rule catches a lasting failure.
-                log::warn!("write {}: {e}", path.display());
+            let result = status::write_atomic(path, &text).map_err(|e| e.to_string());
+            if let Some(n) = gate.written(result) {
+                out.note(path, &n);
             }
         }
     }
