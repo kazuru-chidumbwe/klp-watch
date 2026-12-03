@@ -17,7 +17,8 @@
   back to 0 and the `stop` line could say no events were lost when the count was unknown. The count now keeps its
   last good value, failed reads are counted in `klp_watch_ring_drops_read_errors_total`, and `stop` carries
   `"drops_unknown": true` after a failed last read. A `stop` line that reports lost, unknown or malformed events
-  is now logged at warning priority.
+  is now logged at warning priority. New Prometheus rule `KlpWatchDropCountUnknown` (warning) fires when the drop
+  counter could not be read in the last hour.
 
 - `klp-watch doctor`: what klp-watch can do on this kernel and why not. Checks live patch support, lockdown, how
   kprobes attach, privileges, each probe (attached as root, looked up in `/proc/kallsyms` otherwise) and

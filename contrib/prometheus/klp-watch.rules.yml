@@ -80,6 +80,17 @@ groups:
           summary: "klp-watch lost kernel events on {{ $labels.instance }}"
           description: "The eBPF ring buffer was full; some live patch events were not recorded."
 
+      - alert: KlpWatchDropCountUnknown
+        expr: increase(klp_watch_ring_drops_read_errors_total[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "klp-watch could not read its lost-event count on {{ $labels.instance }}"
+          description: >-
+            Reading the eBPF drop counter failed, so klp_watch_ring_drops_total keeps its last good value and the
+            number of lost live patch events may be higher. The journal of klp-watch on the host shows
+            "read DROPS failed".
+
       - alert: KlpWatchWithoutEbpf
         expr: klp_watch_agent_ebpf == 0 and on (instance) klp_watch_agent_up == 1
         for: 1h

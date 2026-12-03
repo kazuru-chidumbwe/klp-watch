@@ -162,7 +162,8 @@ sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom
 
 `--textfile` keeps the status metrics plus the agent's counters (`klp_watch_enable_failures_total`,
 `klp_watch_transitions_forced_total`, `klp_watch_alerts_total{code,severity}`, `klp_watch_ring_drops_total`,
-`klp_watch_ring_drops_read_errors_total` and others). `--json-log` appends the plain JSON lines to a file for Wazuh, Filebeat and similar tools.
+`klp_watch_ring_drops_read_errors_total` and others). `--json-log` appends the plain JSON lines to a file for Wazuh,
+Filebeat and similar tools.
 `contrib/systemd/klp-watch.service` runs the agent hardened, with a capability bounding set.
 
 ### Notifications
@@ -205,8 +206,9 @@ fires.
 
 ### Prometheus alert rules
 
-`contrib/prometheus/klp-watch.rules.yml` holds nine rules for the metrics above (stalled transitions, a module left
-without its patch, failed enables, forced transitions, lost events, a check that stopped running, no eBPF). They
+`contrib/prometheus/klp-watch.rules.yml` holds ten rules for the metrics above (stalled transitions, a module left
+without its patch, failed enables, forced transitions, lost events, a lost-event count that could not be read, a
+check that stopped running, no eBPF). They
 come with `promtool` unit tests: `promtool test rules contrib/prometheus/klp-watch.rules.test.yml`.
 
 ## klp-watch (trace)

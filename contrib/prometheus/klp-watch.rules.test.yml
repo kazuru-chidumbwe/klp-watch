@@ -113,6 +113,11 @@ tests:
         values: '0x4 1x20'
       - series: 'klp_watch_ring_drops_total{instance="h6"}'
         values: '0x24'
+      # A failed read of the drop counter at minute 5 on h6; h7 reads it without error.
+      - series: 'klp_watch_ring_drops_read_errors_total{instance="h6"}'
+        values: '0x4 1x20'
+      - series: 'klp_watch_ring_drops_read_errors_total{instance="h7"}'
+        values: '0x24'
     alert_rule_test:
       - eval_time: 3m
         alertname: LivePatchEnableFailed
@@ -137,3 +142,16 @@ tests:
       - eval_time: 20m
         alertname: KlpWatchEventsLost
         exp_alerts: []
+      - eval_time: 3m
+        alertname: KlpWatchDropCountUnknown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: KlpWatchDropCountUnknown
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: h6}
+            exp_annotations:
+              summary: "klp-watch could not read its lost-event count on h6"
+              description: >-
+                Reading the eBPF drop counter failed, so klp_watch_ring_drops_total keeps its last good value and
+                the number of lost live patch events may be higher. The journal of klp-watch on the host shows
+                "read DROPS failed".
