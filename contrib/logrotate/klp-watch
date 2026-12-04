@@ -1,0 +1,13 @@
+# Rotation of the agent's JSON log (`--json-log`). Install as /etc/logrotate.d/klp-watch.
+# No signal and no copytruncate are needed: before each line the agent checks that the path still names the file it
+# has open, and opens it again (creating it) when it does not. delaycompress keeps the newest rotated file
+# uncompressed for one cycle, so a line written while the file was being renamed is still readable there.
+/var/log/klp-watch/events.jsonl {
+	weekly
+	rotate 8
+	compress
+	delaycompress
+	missingok
+	notifempty
+	nocreate
+}

@@ -14,6 +14,7 @@ use anyhow::{Context as _, anyhow};
 use klp_watch_core::{
     agent::{self, AlertState, AlertTracker, Counters},
     clock,
+    jsonlog::JsonLog,
     notify::{self, Alert as NotifyAlert, Notifier, Policy, Target},
     record::{self, Record},
     status::{self, Inputs, Severity, TextfileGate, TextfileNote},
@@ -267,7 +268,7 @@ impl Delivery {
 /// notification targets.
 struct Output {
     priority: bool,
-    log: Option<std::fs::File>,
+    log: Option<JsonLog>,
     counters: Counters,
     delivery: Option<Delivery>,
 }
@@ -286,7 +287,7 @@ impl Output {
             let _ = out.flush();
         }
         if let Some(f) = self.log.as_mut() {
-            let _ = writeln!(f, "{line}");
+            let _ = f.write_line(&line);
         }
         if let Some(d) = self.delivery.as_mut() {
             d.send(r);
@@ -390,13 +391,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     };
     let log = match &o.json_log {
-        Some(p) => Some(
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .with_context(|| format!("open {}", p.display()))?,
-        ),
+        Some(p) => Some(JsonLog::open(p).with_context(|| format!("open {}", p.display()))?),
         None => None,
     };
     let targets = match &o.webhook_file {

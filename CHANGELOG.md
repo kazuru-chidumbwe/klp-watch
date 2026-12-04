@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `--json-log` can now be rotated. The agent kept writing to the file it opened at start, so after logrotate renamed
+  it every later line went to the rotated file, and with `copytruncate` lines could be lost between the copy and the
+  truncation. Before each line the agent now checks that the path still names its open file (device and inode) and
+  opens it again, creating it, when it does not. New `contrib/logrotate/klp-watch`.
 - Fix: on a host without node_exporter, `klp-watch.service` failed at start ("Failed to set up mount namespacing",
   status 226/NAMESPACE) and restarted every 5 seconds, because `ReadWritePaths=` named
   `/var/lib/prometheus/node-exporter`, which does not exist there. Both units now mark the folder optional, and
