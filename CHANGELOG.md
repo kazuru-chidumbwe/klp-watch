@@ -5,6 +5,11 @@
 - Releases ship as a tarball: a statically linked x86_64 binary, a man page built from its `--help` texts
   (`scripts/man.sh`), the contrib files and an install guide (`docs/install.md`). `scripts/release.sh` builds it
   reproducibly from a clean tree.
+- Fix: a restarted agent counted the age of a transition from the restart, so after `Restart=on-failure` or an
+  upgrade a transition that had already stalled raised `transition-stalled` only after another `--stall-after`
+  (600 s by default). The agent now saves its transition clock every status round (`--state`, default
+  `/run/klp-watch/agent-state.json`; `--no-state` to keep none) and resumes it when the save is at most
+  `--stall-after` old. `klp-watch.service` keeps the folder across restarts.
 - `--json-log` can now be rotated. The agent kept writing to the file it opened at start, so after logrotate renamed
   it every later line went to the rotated file, and with `copytruncate` lines could be lost between the copy and the
   truncation. Before each line the agent now checks that the path still names its open file (device and inode) and

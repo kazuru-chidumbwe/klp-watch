@@ -169,7 +169,8 @@ sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom
 `klp_watch_ring_drops_read_errors_total` and others). `--json-log` appends the plain JSON lines to a file for Wazuh,
 Filebeat and similar tools. Before each line the agent checks that the path still names the file it has open and
 opens it again when it does not, so the file can be rotated by renaming it, with no signal and no `copytruncate`;
-`contrib/logrotate/klp-watch` rotates it weekly.
+`contrib/logrotate/klp-watch` rotates it weekly. The agent keeps when it first saw each transition in
+`/run/klp-watch/agent-state.json` (`--state`), so restarting it does not reset the age of a stalled transition.
 `contrib/systemd/klp-watch.service` runs the agent hardened, with a capability bounding set.
 
 ### Notifications

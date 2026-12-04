@@ -15,6 +15,10 @@ SyslogIdentifier=klp-watch
 Restart=on-failure
 RestartSec=5
 LogsDirectory=klp-watch
+# The transition clock (/run/klp-watch/agent-state.json) survives a restart of the agent, so a restart does not reset
+# the age of a stalled transition; /run is emptied at boot, as are transitions.
+RuntimeDirectory=klp-watch
+RuntimeDirectoryPreserve=yes
 # eBPF kprobes need CAP_BPF and CAP_PERFMON (CAP_SYS_ADMIN before Linux 5.8); reading other tasks' patch_state and
 # kernel stacks needs CAP_DAC_READ_SEARCH and CAP_SYS_PTRACE; CAP_SYS_RESOURCE raises the locked-memory limit.
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_ADMIN CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH CAP_SYS_PTRACE

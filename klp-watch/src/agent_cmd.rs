@@ -34,6 +34,9 @@ Usage: klp-watch agent [--status-every SECS] [--stall-after SECS] [--textfile FI
 
   --status-every SECS  how often to check status and raise or resolve alerts (default 15)
   --stall-after SECS   a transition seen for longer than this is CRITICAL (default 600)
+  --state FILE         keep the transition clock in FILE, so a restarted agent keeps a transition's age
+                       (default /run/klp-watch/agent-state.json)
+  --no-state           keep no clock: after a restart a transition's age counts from the restart
   --textfile FILE      keep Prometheus metrics in FILE for the node_exporter textfile collector
   --json-log FILE      also append every JSON line to FILE (for Wazuh, Filebeat and similar)
   --poll-ms N          how often to read sysfs and task states (default 1000)
@@ -59,6 +62,7 @@ Stop with SIGTERM.";
 struct Options {
     status_every: u64,
     stall_after: u64,
+    state: Option<PathBuf>,
     textfile: Option<PathBuf>,
     json_log: Option<PathBuf>,
     poll_ms: u64,
@@ -77,6 +81,7 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
     let mut o = Options {
         status_every: 15,
         stall_after: 600,
+        state: Some(PathBuf::from("/run/klp-watch/agent-state.json")),
         textfile: None,
         json_log: None,
         poll_ms: 1000,
@@ -104,6 +109,8 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
         match a.as_str() {
             "--status-every" => o.status_every = number(a, value(a)?)?.max(1),
             "--stall-after" => o.stall_after = number(a, value(a)?)?,
+            "--state" => o.state = Some(PathBuf::from(value(a)?)),
+            "--no-state" => o.state = None,
             "--textfile" => o.textfile = Some(PathBuf::from(value(a)?)),
             "--json-log" => o.json_log = Some(PathBuf::from(value(a)?)),
             "--poll-ms" => o.poll_ms = number(a, value(a)?)?.max(50),
@@ -335,6 +342,68 @@ impl Output {
     }
 }
 
+/// When the agent first saw each patch in transition. With a state file it is saved every status round and resumed
+/// at start (`status::resume_clock`), so restarting the agent does not reset the age of a transition that is
+/// already stalled.
+struct Clock {
+    since: BTreeMap<String, u64>,
+    path: Option<PathBuf>,
+    failing: bool,
+}
+
+impl Clock {
+    fn resume(path: Option<PathBuf>, stall_after: u64) -> Self {
+        let since = match &path {
+            Some(p) => {
+                let saved_at = std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs());
+                status::resume_clock(status::load_state(p), saved_at, now_secs(), stall_after)
+            }
+            None => BTreeMap::new(),
+        };
+        Self {
+            since,
+            path,
+            failing: false,
+        }
+    }
+
+    /// Save the clock. A failure is noted on standard error once when it starts and once when it ends.
+    fn save(&mut self, priority: bool) {
+        let Some(p) = &self.path else {
+            return;
+        };
+        let note = match status::save_state(p, &self.since) {
+            Ok(()) if self.failing => {
+                self.failing = false;
+                (
+                    5,
+                    format!("transition clock saved again in {}", p.display()),
+                )
+            }
+            Err(e) if !self.failing => {
+                self.failing = true;
+                (
+                    4,
+                    format!(
+                        "cannot keep the transition clock in {}: {e}; a restart will count transition ages from the restart",
+                        p.display()
+                    ),
+                )
+            }
+            _ => return,
+        };
+        if priority {
+            eprintln!("<{}>klp-watch: {}", note.0, note.1);
+        } else {
+            eprintln!("klp-watch: {}", note.1);
+        }
+    }
+}
+
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -347,21 +416,22 @@ fn status_round(
     o: &Options,
     out: &mut Output,
     alerts: &mut AlertTracker,
-    since: &mut BTreeMap<String, u64>,
+    clock: &mut Clock,
     gate: &mut TextfileGate,
     source: &str,
 ) {
     let now = now_secs();
     let patches = status::read_patches(Path::new(SYSFS));
     if let Ok(Some(list)) = &patches {
-        *since = status::transition_since(since, list, now);
+        clock.since = status::transition_since(&clock.since, list, now);
     }
+    clock.save(o.priority);
     let report = status::evaluate(Inputs {
         kernel: kernel_release(),
         tainted_livepatch: status::tainted_livepatch(Path::new("/proc/sys/kernel/tainted")),
         patches,
         livepatch_modules: status::livepatch_modules(Path::new("/sys/module")),
-        transition_since: since.clone(),
+        transition_since: clock.since.clone(),
         now,
         stall_after: o.stall_after,
     });
@@ -456,9 +526,9 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut snapshot = Snapshot::new();
     check_sysfs(&mut snapshot, &mut |r: &Record| out.emit(r));
     let mut alerts = AlertTracker::new();
-    let mut since = BTreeMap::new();
+    let mut clock = Clock::resume(o.state.clone(), o.stall_after);
     let mut gate = TextfileGate::default();
-    status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
+    status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, source);
 
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -506,7 +576,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                     out.counters.ring_drops = d.value;
                     out.counters.ring_drops_read_errors = d.read_errors;
                 }
-                status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
+                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, source);
             }
         }
     }
@@ -522,7 +592,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let d = tracer.as_mut().map(|t| t.dropped()).unwrap_or_default();
     out.counters.ring_drops = d.value;
     out.counters.ring_drops_read_errors = d.read_errors;
-    status_round(&o, &mut out, &mut alerts, &mut since, &mut gate, source);
+    status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, source);
     out.emit(&Record::Stop {
         wall_ns: wall_now(),
         events,

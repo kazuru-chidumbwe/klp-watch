@@ -208,6 +208,23 @@ pub fn transition_since(
         .collect()
 }
 
+/// The transition clock a restarted agent starts from: the one it saved, if it saved it at most `max_gap` seconds
+/// ago, else an empty clock. Within the gap, a patch in transition at the last save and again now is taken to be in
+/// the same transition, so a restart does not reset its age and delay a stall alert by another `--stall-after`. A
+/// transition that ended and started again while the agent was down would be dated from the earlier start, so the
+/// gap bounds that error; past it the clock starts again at the restart.
+pub fn resume_clock(
+    saved: BTreeMap<String, u64>,
+    saved_at: Option<u64>,
+    now: u64,
+    max_gap: u64,
+) -> BTreeMap<String, u64> {
+    match saved_at {
+        Some(t) if t <= now && now - t <= max_gap => saved,
+        _ => BTreeMap::new(),
+    }
+}
+
 /// The transition clock kept between runs (a small JSON object, patch name to seconds). A missing or
 /// unreadable file is an empty clock.
 pub fn load_state(path: &Path) -> BTreeMap<String, u64> {
@@ -612,6 +629,34 @@ impl TextfileGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_clock_keeps_a_recent_save_only() {
+        let saved: BTreeMap<String, u64> = [("p".to_string(), 1000)].into();
+        assert_eq!(resume_clock(saved.clone(), Some(1500), 1510, 600), saved);
+        assert_eq!(resume_clock(saved.clone(), Some(1500), 2100, 600), saved);
+        assert!(resume_clock(saved.clone(), Some(1500), 2101, 600).is_empty());
+        assert!(resume_clock(saved.clone(), None, 1510, 600).is_empty());
+        // A save stamped in the future (clock stepped back) is not trusted.
+        assert!(resume_clock(saved, Some(1600), 1510, 600).is_empty());
+    }
+
+    #[test]
+    fn a_resumed_clock_keeps_the_age_of_a_continuing_transition() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("agent-state.json");
+        save_state(&path, &[("p".to_string(), 1000)].into()).unwrap();
+        let resumed = resume_clock(load_state(&path), Some(1500), 1505, 600);
+        let p = Patch {
+            name: "p".into(),
+            enabled: Some(true),
+            transition: Some(true),
+            replace: None,
+            stack_order: None,
+            objects: vec![],
+        };
+        assert_eq!(transition_since(&resumed, &[p], 1505)["p"], 1000);
+    }
 
     /// Build a sysfs tree from a capture (`capture.sh` format): `D <mode> <path>` for a directory and
     /// `F <mode> <path> = <value>|` for a readable file. Paths are rebased under `root`.
