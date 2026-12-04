@@ -78,11 +78,18 @@ our own is built with them: `klpw_fail.c`, a live patch whose target function do
 | `test-enable-fails` | a patch whose pre-patch callback fails, so the kernel cancels it |
 | `test-start-mid-transition` | klp-watch started while a transition is already held |
 | `test-enable-nosymbol` | a patch naming a function the kernel does not have (`klpw_fail`): the enable fails before any transition |
-| `test-probes` | the kernel's kprobe list holds exactly the probes klp-watch reports, live, and none once it stops |
+| `test-probes` | the kernel's kprobe list holds exactly the probes klp-watch reports, live, each at its function's entry, and none once it stops |
 | `test-ring-pressure` | klp-watch is stopped while `klpw_fail` is loaded until its programs ran more often than the ring holds; every run must be an event or a counted drop (eBPF only) |
 
 Each test has 300 s; a test that needs longer says so in its header (`# klpw-timeout: S`). `test-ring-pressure`
 takes 900 s, because filling the ring needs about 2,500 failed loads (104 ms each on 5.15).
+
+On x86, a kprobe placed at a function's entry sits after the function's first instruction when that instruction is
+`ENDBR64` or the 4-byte no-op the kernel writes over an `ENDBR64` that no indirect call needs
+(`arch_adjust_kprobe_addr()`), and the kernel then lists it at `+0x4`. Whether a function starts that way depends
+on the kernel's configuration and on the function. `test-probes` therefore reads each probed function's first
+four bytes from the running kernel (`/proc/kcore`) and expects `+0x4` exactly where they are one of the two,
+`+0x0` elsewhere; any other offset fails.
 
 ## Known gap: a function the compiler inlined
 
@@ -137,6 +144,7 @@ earlier labs:
 The oracle itself is tested first: `python3 oracle.py self-test` feeds it a correct transition and one
 mutation per check (a dropped event, a swapped pair, an extra event, a late event, a wrong return, a wrong
 direction, a missing completion attempt, a drop counter, a drop count marked unknown, a stale sysfs view; for the
-probe, ring and failed-enable checks, a missing, repeated, disabled or leaked kprobe, drops not reported or not
+probe, ring and failed-enable checks, a missing, repeated, disabled or leaked kprobe, a kprobe off its entry
+(`+0x4` without `ENDBR64`, `+0x0` with it, `+0x8`, no offset), drops not reported or not
 adding up, and a failed enable reported as applied), and each must fail at its own check. The runner bails out if
 it does not.

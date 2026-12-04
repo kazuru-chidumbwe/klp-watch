@@ -12,8 +12,9 @@ that record. Every failure names the check that caught it, so a watched failure 
   oracle.py quiet --mode M --kmsg F --watch F         negative control: nothing happened, nothing reported
   oracle.py enable-failed --mode M --kmsg F --watch F --patch P --symbol S
                                                       a patch naming a missing symbol: entry, error return, nothing else
-  oracle.py probes --mode M --watch F --kprobes-before F --kprobes-during F --kprobes-after F
+  oracle.py probes --mode M --watch F --kprobes-before F --kprobes-during F --kprobes-after F --endbr F
                                                       the kernel's kprobe list against klp-watch's probe records
+  oracle.py probe-functions                           the functions klp-watch probes, for lib.sh entry_endbr
   oracle.py ring --watch F --runs N --ring-bytes N    ring overflow: events + counted drops = program runs
   oracle.py reconcile --status F                      klp-watch status against sysfs, read here
   oracle.py clock-steady [--wait S]                   wait until NTP is not slewing CLOCK_MONOTONIC (runner preflight)
@@ -403,7 +404,7 @@ DEAD_FLAGS = ("[DISABLED]", "[GONE]")
 
 
 def read_kprobes(path):
-    """lib.sh klp_kprobes output: (type, function, flags) per registered kprobe on a klp_ function."""
+    """lib.sh klp_kprobes output: (type, function+offset, flags) per registered kprobe on a klp_ function."""
     out = []
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -413,9 +414,30 @@ def read_kprobes(path):
     return out
 
 
-def check_probes(watch, mode, before, during, after):
+def read_endbr(path):
+    """lib.sh entry_endbr output: the probed functions whose entry, in the running kernel, is ENDBR64 or its seal."""
+    with open(path, encoding="utf-8") as f:
+        return {line.strip() for line in f if line.strip()}
+
+
+def entry_probe(name, endbr):
+    """A kprobe listed as FUNCTION+OFFSET, as the function it probes at entry, or the listing marked with what was
+    wrong. x86 arch_adjust_kprobe_addr puts an entry probe after an ENDBR64 or its sealed form (both pass is_endbr),
+    so the entry is +0x4 for exactly the functions in endbr and +0x0 for the rest; any other offset is not an entry
+    probe."""
+    m = re.fullmatch(r"(klp_\w+)\+0x([0-9a-f]+)", name)
+    if not m:
+        return f"{name} (no offset)"
+    want = 4 if m.group(1) in endbr else 0
+    if int(m.group(2), 16) != want:
+        return f"{name} (entry is +0x{want:x})"
+    return m.group(1)
+
+
+def check_probes(watch, mode, before, during, after, endbr):
     """The kernel's own list of kprobes against what klp-watch said it attached: in eBPF mode exactly the expected
-    probes, live, while klp-watch runs; none in polling mode; none left once it has stopped."""
+    probes, live, at each function's entry, while klp-watch runs; none in polling mode; none left once it has
+    stopped. endbr: the functions whose entry the kernel moves past an ENDBR64 (lib.sh entry_endbr)."""
     if before:
         raise Fail("premise", f"kprobes on live patch functions before klp-watch started: {before}")
     common(watch)
@@ -424,7 +446,7 @@ def check_probes(watch, mode, before, during, after):
         if during or records:
             raise Fail("mode", f"polling mode: kernel kprobes {during}, probe records {len(records)}")
     else:
-        got = sorted((t, fn) for t, fn, _ in during)
+        got = sorted((t, entry_probe(fn, endbr)) for t, fn, _ in during)
         if got != EXPECTED_PROBES:
             missing = sorted(set(EXPECTED_PROBES) - set(got))
             extra = sorted(set(got) - set(EXPECTED_PROBES)) or [p for p in got if got.count(p) > 1]
@@ -439,7 +461,8 @@ def check_probes(watch, mode, before, during, after):
     if after:
         raise Fail("probe-leak", f"kprobes left after klp-watch stopped: {after}")
     return [f"kernel kprobes during the run: {len(during)}"
-            + (f" flags {sorted({fl for _, _, fl in during if fl})}" if any(fl for _, _, fl in during) else "")]
+            + (f" flags {sorted({fl for _, _, fl in during if fl})}" if any(fl for _, _, fl in during) else ""),
+            f"entry after ENDBR64 (+0x4): {sorted(endbr) or 'none'}"]
 
 
 def check_ring(watch, runs, ring_bytes):
@@ -612,10 +635,16 @@ def k2_cases():
     prec = [{"event": "probe", "function": fn, "program": "p", "on_return": t == "r", "attached": True}
             for t, fn in EXPECTED_PROBES]
     pw = [start] + prec + [stop(0)]
-    during = [(t, fn, "[FTRACE]") for t, fn in EXPECTED_PROBES]
+    during = [(t, fn + "+0x0", "[FTRACE]") for t, fn in EXPECTED_PROBES]
+    # As on Debian 13: ENDBR64 (or its seal) at every probed entry but the static klp_complete_transition.
+    ibt = sorted({fn for _, fn in EXPECTED_PROBES} - {"klp_complete_transition"})
+    during4 = [(t, fn + ("+0x4" if fn in ibt else "+0x0"), "[FTRACE]") for t, fn in EXPECTED_PROBES]
 
-    def probes(w=pw, mode="ebpf", before=(), dur=during, after=()):
-        return lambda: check_probes(w, mode, list(before), list(dur), list(after))
+    def probes(w=pw, mode="ebpf", before=(), dur=during, after=(), endbr=()):
+        return lambda: check_probes(w, mode, list(before), list(dur), list(after), set(endbr))
+
+    def at(dur, i, off):
+        return dur[:i] + [(dur[i][0], dur[i][1].split("+")[0] + off, dur[i][2])] + dur[i + 1:]
     unattached = copy.deepcopy(pw)
     unattached[3]["attached"] = False
     cases = [("probes: clean", probes(), None),
@@ -627,7 +656,13 @@ def k2_cases():
               "probe-state"),
              ("probes: klp-watch says one is not attached", probes(unattached), "probe-records"),
              ("probes: one left after stop", probes(after=[during[2]]), "probe-leak"),
-             ("probes: polling with kprobes", probes([start, stop(0)], "noebpf"), "mode")]
+             ("probes: polling with kprobes", probes([start, stop(0)], "noebpf"), "mode"),
+             ("probes: +0x4 after ENDBR, +0x0 elsewhere", probes(dur=during4, endbr=ibt), None),
+             ("probes: +0x4 without ENDBR", probes(dur=at(during, 0, "+0x4")), "probe-kernel"),
+             ("probes: +0x0 with ENDBR", probes(dur=at(during4, 0, "+0x0"), endbr=ibt), "probe-kernel"),
+             ("probes: +0x8 with ENDBR", probes(dur=at(during4, 0, "+0x8"), endbr=ibt), "probe-kernel"),
+             ("probes: +0x8 without ENDBR", probes(dur=at(during, 0, "+0x8")), "probe-kernel"),
+             ("probes: no offset listed", probes(dur=at(during, 0, "")), "probe-kernel")]
 
     # Ring: 10,000 program runs into a 256 KiB ring (4681 records).
     def ring(events, drops, runs=10_000, **kw):
@@ -856,6 +891,7 @@ def main():
     ap.add_argument("--kprobes-before")
     ap.add_argument("--kprobes-during")
     ap.add_argument("--kprobes-after")
+    ap.add_argument("--endbr")
     ap.add_argument("--runs", type=int)
     ap.add_argument("--ring-bytes", type=int)
     a = ap.parse_args()
@@ -865,6 +901,9 @@ def main():
         return 0
     if a.cmd == "self-test":
         return self_test()
+    if a.cmd == "probe-functions":
+        print(" ".join(sorted({fn for _, fn in EXPECTED_PROBES})))
+        return 0
     if a.cmd == "clock-steady":
         ok, ppm = clock_steady(wait_s=a.wait)
         print(f"clock drift {ppm:.1f} ppm" + ("" if ok else f" after waiting {a.wait:.0f} s"))
@@ -876,8 +915,10 @@ def main():
         return 0
     try:
         if a.cmd == "probes":
+            if not a.endbr:
+                raise SystemExit("probes needs --endbr (lib.sh entry_endbr)")
             notes = check_probes(read_watch(a.watch), a.mode, read_kprobes(a.kprobes_before),
-                                 read_kprobes(a.kprobes_during), read_kprobes(a.kprobes_after))
+                                 read_kprobes(a.kprobes_during), read_kprobes(a.kprobes_after), read_endbr(a.endbr))
         elif a.cmd == "ring":
             notes = check_ring(read_watch(a.watch), a.runs, a.ring_bytes)
         elif a.cmd == "reconcile":

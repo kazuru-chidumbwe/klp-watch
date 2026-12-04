@@ -116,11 +116,28 @@ set_param() { log "set $1.$2=$3"; echo "$3" > "/sys/module/$1/parameters/$2"; }
 # ---- the kernel's view of klp-watch's probes and programs ----
 
 KPROBES_LIST=/sys/kernel/debug/kprobes/list
-# klp_kprobes: the kernel's registered kprobes on live patch functions, one "TYPE FUNCTION [FLAGS]" line each
-# (TYPE k for an entry probe, r for a return probe; FLAGS such as [FTRACE], [DISABLED], [GONE]), sorted.
+# klp_kprobes: the kernel's registered kprobes on live patch functions, one "TYPE FUNCTION+OFFSET [FLAGS]" line each
+# (TYPE k for an entry probe, r for a return probe; FLAGS such as [FTRACE], [DISABLED], [GONE]), sorted. The offset
+# is kept: the oracle checks it against entry_endbr.
 klp_kprobes() {
-	awk '$3 ~ /^klp_/ {f = $3; sub(/\+0x0$/, "", f); x = ""; for (i = 4; i <= NF; i++) x = x " " $i; print $2 " " f x}' \
-		"$KPROBES_LIST" | sort
+	awk '$3 ~ /^klp_/ {x = ""; for (i = 4; i <= NF; i++) x = x " " $i; print $2 " " $3 x}' "$KPROBES_LIST" | sort
+}
+# entry_endbr FUNC...: prints each FUNC whose first four bytes in the running kernel pass the kernel's is_endbr():
+# ENDBR64 (f3 0f 1e fa), ENDBR32 (f3 0f 1e fb), or the no-op the kernel writes over an ENDBR that no indirect call
+# needs (66 0f 1f 00 before Linux 6.18, 0f 1f 40 d6 from 6.18). For such a function x86 arch_adjust_kprobe_addr,
+# which reads the same live bytes, puts an entry probe after them, at +0x4; for any other function at +0x0.
+# Returns 2 when the kernel's code cannot be read.
+entry_endbr() {
+	command -v objdump > /dev/null && [ -r /proc/kcore ] || return 2
+	local f a b
+	for f in "$@"; do
+		a=$(awk -v f="$f" '$3 == f {print $1; exit}' /proc/kallsyms)
+		[ -n "$a" ] && [ "$a" != 0000000000000000 ] || return 2
+		b=$(objdump -d /proc/kcore --start-address="0x$a" --stop-address="$(printf '0x%x' $((0x$a + 16)))" 2>/dev/null |
+			awk -F '\t' '/^ *[0-9a-f]+:\t/ {gsub(/ /, "", $2); printf "%s", $2}' | cut -c1-8)
+		[ ${#b} = 8 ] || return 2
+		case $b in f30f1efa | f30f1efb | 660f1f00 | 0f1f40d6) echo "$f" ;; esac
+	done
 }
 # bpf_stats_on: have the kernel count every eBPF program run (kernel.bpf_stats_enabled); cleanup restores it.
 bpf_stats_on() {
