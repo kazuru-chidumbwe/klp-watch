@@ -109,16 +109,27 @@ pass=0 fail=0 declared=0 probe=0 xfail=0 xpass=0
 leaked() {
 	[ -n "$(ls /sys/kernel/livepatch 2>/dev/null)" ] || lsmod | awk '$1 ~ /^(test_klp|klpw_)/' | grep -q .
 }
+# only_declared "MOD...": no patch is left in sysfs and every test module still loaded is one of MOD.
+only_declared() {
+	[ -z "$(ls /sys/kernel/livepatch 2>/dev/null)" ] || return 1
+	local m
+	for m in $(lsmod | awk '$1 ~ /^(test_klp|klpw_)/ {print $1}'); do [[ " $1 " == *" $m "* ]] || return 1; done
+}
+# With --fresh-boot, a test may leave the modules its "# klpw-leaves:" line names (state only a reboot clears),
+# and no test may start after it in the same boot.
+DIRTY=
 for mode in $MODES; do
 	for t in "${TESTS[@]}"; do
 		n=$((n + 1))
 		work=$RESULTS/$mode/$t
 		mkdir -p "$work"
+		[ -z "$DIRTY" ] || bail "$t [$mode] would start after $DIRTY left state behind; run it in its own boot"
 		if [ ! -f "$HERE/$t.sh" ]; then
 			echo "not ok $n - $t [$mode]: no such test"; fail=$((fail + 1)); continue
 		fi
 		# 300 s per test, unless the test's header asks for more ("# klpw-timeout: S").
 		limit=$(sed -n 's/^# klpw-timeout: \([0-9][0-9]*\)$/\1/p' "$HERE/$t.sh" | head -n1)
+		leaves=$(sed -n 's/^# klpw-leaves: //p' "$HERE/$t.sh" | head -n1)
 		KLPW_BIN=$BIN KLPW_MODS=$MODS KLPW_MODE=$mode KLPW_WORK=$work KLPW_FRESH_BOOT=$FRESH \
 			timeout "${limit:-300}" bash "$HERE/$t.sh" > "$work/output.txt" 2>&1
 		line=$(grep -E '^(not )?ok - ' "$work/output.txt" | tail -n1)
@@ -134,8 +145,13 @@ for mode in $MODES; do
 		"ok - "*)                     pass=$((pass + 1)) ;;
 		*)                            fail=$((fail + 1)) ;;
 		esac
-		# A test that leaves a patch or module loaded fails, and the next test must not start dirty.
-		if leaked; then
+		# A test that leaves a patch or module loaded fails, and the next test must not start dirty. The one exception
+		# is a --fresh-boot run of a test that declares what it leaves; it ends the boot's tests.
+		if leaked && [ "$FRESH" = 1 ] && [ -n "$leaves" ] && only_declared "$leaves"; then
+			DIRTY="$t [$mode]"
+			notes="${notes:+$notes
+}# left loaded, as declared: $(lsmod | awk '$1 ~ /^(test_klp|klpw_)/ {print $1}' | tr '\n' ' ')"
+		elif leaked; then
 			case $line in "ok - "*) pass=$((pass - 1)); fail=$((fail + 1)) ;; esac
 			line="not ok - $t: left a patch or module loaded"
 			for p in /sys/kernel/livepatch/*; do [ -e "$p" ] && echo 0 > "$p/enabled"; done
