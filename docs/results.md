@@ -86,3 +86,17 @@ wrong transition direction (`target`), a dropped start event (`missing`), a wron
 50 ms late (`timing`), no sysfs reading (`sysfs-seen`), a wrong status flag (`reconcile-enabled`, without eBPF),
 no blocked-task report (`blocked-reported`, without eBPF): 7 of 7 caught at the named check.
 
+
+### Repeated runs
+
+The whole suite, both modes, 12 times on six kernels (5.15.0-204-generic Ubuntu 22.04, 6.8.0-147-generic Ubuntu
+24.04, 7.0.0-44-generic Ubuntu 26.04, 6.1.0-57-amd64 Debian 12, 6.12.118+deb13-amd64 Debian 13,
+5.14.0-741.22.1.el9_9 Rocky Linux 9), 4 Dec 2026, on the code of commit e77e834: 1,440 results. Every test gave the
+same result in all 12 rounds on every kernel but one. `test-reverse` with eBPF on Ubuntu 24.04 failed twice at the
+`clock` check: the kernel's log clock and `CLOCK_MONOTONIC` moved 3.5 ms and 2.3 ms apart during the test, and the
+harness does not judge timing then; every check before it passed. The expected failure of `test-reverse` with eBPF
+held in all 12 rounds on 5.15, 6.1, 6.12 and 7.0. On Rocky Linux 9 the test passed in all 12 rounds where it was
+expected to fail: the harness took the tail jump `jmpq` to `klp_start_transition` for inlining, which commit
+6bb5138 corrects (the suite then passes on all seven kernels, openSUSE Leap 15.6 included). Two more rounds are not
+counted: git.kernel.org refused the host for 42 minutes, so the harness stopped before any test, unable to fetch the
+test modules.
