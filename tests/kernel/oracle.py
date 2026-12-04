@@ -99,14 +99,37 @@ def kmsg_dump(after=None):
     return out
 
 
+# The oldest python3 among the supported distributions is 3.6 (openSUSE Leap 15.6), which has no
+# time.clock_gettime_ns (3.7). There the float form is used: below 2^23 s (about 97 days) of uptime a double holds
+# CLOCK_MONOTONIC to within 2^-29 s, about 1.9 ns. Python 3.7 and later use the exact integer.
+_CLOCK_GETTIME_NS = getattr(time, "clock_gettime_ns", None)
+
+
+def mono_ns():
+    """CLOCK_MONOTONIC in nanoseconds."""
+    if _CLOCK_GETTIME_NS is not None:
+        return _CLOCK_GETTIME_NS(time.CLOCK_MONOTONIC)
+    return int(round(time.clock_gettime(time.CLOCK_MONOTONIC) * 1e9))
+
+
+def check_clock_source(source=mono_ns, tol_ns=100_000):
+    """mono_ns() must read the clock time.monotonic() reads (CLOCK_MONOTONIC on Linux): a reading taken between two
+    of time.monotonic()'s must fall between them, within tol_ns for the two clock reads' rounding."""
+    a = time.monotonic()
+    m = source()
+    b = time.monotonic()
+    if not a * 1e9 - tol_ns <= m <= b * 1e9 + tol_ns:
+        raise Fail("clock-source", f"mono_ns {m} outside time.monotonic {a * 1e9:.0f}..{b * 1e9:.0f}")
+
+
 def write_mark(text):
     """Write `text` into the kernel log; return (CLOCK_MONOTONIC before, after, the record's printk usec)."""
     fd = os.open("/dev/kmsg", os.O_WRONLY)
     try:
-        t0 = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        t0 = mono_ns()
         # The newline ends the record; without it printk may hold the line back as one that could continue.
         os.write(fd, (text + "\n").encode())
-        t1 = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        t1 = mono_ns()
     finally:
         os.close(fd)
     found = [r[1] for r in kmsg_dump() if r[3] == text]
@@ -139,7 +162,8 @@ def clock_steady(window_s=20.0, samples=11, wait_s=300.0):
     while True:
         pts = []
         for i in range(samples):
-            pts.append(write_mark(f"klpw-test: clock check {time.time_ns()} {i}"))
+            # The wall time only makes the marker text unique, so the kernel log line can be found again.
+            pts.append(write_mark(f"klpw-test: clock check {time.time():.9f} {i}"))
             if i < samples - 1:
                 time.sleep(window_s / (samples - 1))
         ppm = drift_ppm(pts)
@@ -497,7 +521,7 @@ NOSYMBOL_LINE = re.compile(r"^livepatch: symbol '(?P<s>[^']+)' not found in symb
 def check_enable_failed(kmsg, watch, mode, truth, patch, symbol, clock=(), bound_ms=BOUND_MS):
     """A patch whose target symbol does not exist: klp_enable_patch was entered and returned an error, nothing
     else happened, and klp-watch does not leave the patch reported as present."""
-    lines = [r for r in kmsg if (m := NOSYMBOL_LINE.match(r[3])) and m["s"] == symbol]
+    lines = [r for r in kmsg if NOSYMBOL_LINE.match(r[3]) and NOSYMBOL_LINE.match(r[3])["s"] == symbol]
     if not lines:
         raise Fail("premise", f"no 'symbol '{symbol}' not found' line in the kernel log")
     if kernel_steps(kmsg)[0]:
@@ -821,6 +845,17 @@ def self_test():
     except Fail as e:
         if e.check != "timing":
             failures.append(f"clock: uncalibrated run failed at {e.check}")
+    # The clock the marks are stamped with is CLOCK_MONOTONIC, the probes' clock; one 1 ms off is not.
+    try:
+        check_clock_source()
+    except Fail as e:
+        failures.append(f"clock-source: {e}")
+    try:
+        check_clock_source(lambda: mono_ns() + 1_000_000)
+        failures.append("clock-source: a reading 1 ms off passed")
+    except Fail as e:
+        if e.check != "clock-source":
+            failures.append(f"clock-source: a reading 1 ms off failed at {e.check}")
     # A test during which the clocks slid 20 ms (NTP slewing) is the instrument's fault: `clock`, not `timing`.
     slid, slid_clock = shift(20_000_000)
     try:
@@ -866,7 +901,7 @@ def self_test():
                 failures.append(f"{label}: failed at {e.check}, expected {want or 'a pass'}")
     for f in failures:
         print("FAIL", f)
-    n = len(cases) + 14 + len(k2)
+    n = len(cases) + 16 + len(k2)
     print(f"self-test: {n - len(failures)} of {n} cases behave")
     return 1 if failures else 0
 

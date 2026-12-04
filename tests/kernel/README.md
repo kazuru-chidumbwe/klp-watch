@@ -113,6 +113,9 @@ Tracepoints for live patch transitions in the kernel would close this gap.
 | `not ok ... # TODO` | known failure (`xfail`) |
 | `ok ... # TODO` | **fail** (`xpass`): a known failure started passing, so remove the marker |
 
+The harness needs `python3` 3.6 or later (the oldest among the supported distributions: openSUSE Leap 15.6,
+3.6.15).
+
 The runner refuses to start (`Bail out!`) rather than report a pass it cannot stand behind: not root, not a
 virtual machine, the oracle's self-test fails, `klp-watch doctor` says the mode cannot work, dynamic debug cannot
 be turned on, a live patch or test module is already loaded, the modules were built for another kernel, or
