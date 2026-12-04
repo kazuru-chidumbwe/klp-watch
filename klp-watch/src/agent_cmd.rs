@@ -19,7 +19,7 @@ use klp_watch_core::{
     record::{self, Record},
     status::{self, Inputs, Severity, TextfileGate, TextfileNote},
     sysfs::Snapshot,
-    tasks::{self, BlockTracker},
+    tasks::{self, BlockTracker, PacedScan},
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -39,7 +39,8 @@ Usage: klp-watch agent [--status-every SECS] [--stall-after SECS] [--textfile FI
   --no-state           keep no clock: after a restart a transition's age counts from the restart
   --textfile FILE      keep Prometheus metrics in FILE for the node_exporter textfile collector
   --json-log FILE      also append every JSON line to FILE (for Wazuh, Filebeat and similar)
-  --poll-ms N          how often to read sysfs and task states (default 1000)
+  --poll-ms N          how often to read sysfs and task states (default 1000); reading every thread's
+                       state is spaced so it takes at most 10% of one CPU on hosts with many threads
   --blocked-after-ms N report blocking tasks once a transition has run this long (default 2000)
   --stacks             add each blocking task's kernel stack
   --no-ebpf            poll sysfs only
@@ -418,6 +419,7 @@ fn status_round(
     alerts: &mut AlertTracker,
     clock: &mut Clock,
     gate: &mut TextfileGate,
+    scans: &mut PacedScan,
     source: &str,
 ) {
     let now = now_secs();
@@ -429,7 +431,10 @@ fn status_round(
     out.counters.transitions.tasks_pending = match &patches {
         Ok(Some(list)) => list.iter().find(|p| p.transition == Some(true)).map(|p| {
             let target = i64::from(p.enabled == Some(true));
-            tasks::blocking(tasks::scan(Path::new(PROC), false), target).len() as u64
+            let found = scans.tasks((&p.name, target), clock::monotonic_ns, || {
+                tasks::scan(Path::new(PROC), o.stacks)
+            });
+            tasks::blocking(found, target).len() as u64
         }),
         _ => None,
     };
@@ -537,7 +542,17 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut alerts = AlertTracker::new();
     let mut clock = Clock::resume(o.state.clone(), o.stall_after);
     let mut gate = TextfileGate::default();
-    status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, source);
+    // Task scans take at most 10% of one CPU, however many threads the host runs (PacedScan).
+    let mut scans = PacedScan::new(10);
+    status_round(
+        &o,
+        &mut out,
+        &mut alerts,
+        &mut clock,
+        &mut gate,
+        &mut scans,
+        source,
+    );
 
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -569,7 +584,12 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                     .find(|(_, s)| s.in_transition())
                     .map(|(name, s)| (name.as_str(), s.target_state()));
                 let stacks = o.stacks;
-                if let Some(rep) = blocked.poll(clock::monotonic_ns(), transition, || tasks::scan(Path::new(PROC), stacks)) {
+                let scans = &mut scans;
+                let scan = || match transition {
+                    Some(key) => scans.tasks(key, clock::monotonic_ns, || tasks::scan(Path::new(PROC), stacks)),
+                    None => Vec::new(),
+                };
+                if let Some(rep) = blocked.poll(clock::monotonic_ns(), transition, scan) {
                     out.emit(&Record::Blocked {
                         wall_ns: wall_now(),
                         patch: rep.patch,
@@ -585,7 +605,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                     out.counters.ring_drops = d.value;
                     out.counters.ring_drops_read_errors = d.read_errors;
                 }
-                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, source);
+                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, &mut scans, source);
             }
         }
     }
@@ -601,7 +621,15 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let d = tracer.as_mut().map(|t| t.dropped()).unwrap_or_default();
     out.counters.ring_drops = d.value;
     out.counters.ring_drops_read_errors = d.read_errors;
-    status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, source);
+    status_round(
+        &o,
+        &mut out,
+        &mut alerts,
+        &mut clock,
+        &mut gate,
+        &mut scans,
+        source,
+    );
     out.emit(&Record::Stop {
         wall_ns: wall_now(),
         events,

@@ -89,6 +89,55 @@ pub fn blocking(tasks: Vec<Task>, target_state: i64) -> Vec<Task> {
         .collect()
 }
 
+/// Spaces the scans of every thread so that scanning takes at most `max_percent` of one CPU. A scan
+/// reads each thread's patch_state, so its cost grows with the number of threads: about 20 us per
+/// thread on a 4-vCPU guest, 1.27 s at 64,000 threads, which polled every second would keep one CPU
+/// busy for as long as a transition is held. After a scan that took `d`, the next one waits at least
+/// `d * (100 - max_percent) / max_percent`, and until then the last scan's tasks stand in. The first
+/// scan of a transition (a new patch or a new target) is never held back, so a stale list from
+/// another transition is never used and a new transition's blockers are not reported late.
+pub struct PacedScan {
+    max_percent: u64,
+    next_ns: u64,
+    last: Option<((String, i64), Vec<Task>)>,
+}
+
+impl PacedScan {
+    pub fn new(max_percent: u64) -> Self {
+        Self {
+            max_percent: max_percent.clamp(1, 100),
+            next_ns: 0,
+            last: None,
+        }
+    }
+
+    /// The tasks during transition `key` (patch, target state): a fresh `scan` when one is due or
+    /// the transition is not the one last scanned, else the last scan's tasks. `now` reads a
+    /// monotonic clock in ns, before and after the scan.
+    pub fn tasks(
+        &mut self,
+        key: (&str, i64),
+        now: impl Fn() -> u64,
+        scan: impl FnOnce() -> Vec<Task>,
+    ) -> Vec<Task> {
+        let start = now();
+        if let Some(((patch, target), tasks)) = &self.last
+            && patch == key.0
+            && *target == key.1
+            && start < self.next_ns
+        {
+            return tasks.clone();
+        }
+        let tasks = scan();
+        let end = now();
+        let took = end.saturating_sub(start);
+        let wait = took.saturating_mul(100 - self.max_percent) / self.max_percent;
+        self.next_ns = end.saturating_add(wait);
+        self.last = Some(((key.0.to_string(), key.1), tasks.clone()));
+        tasks
+    }
+}
+
 /// What the tracker wants printed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Report {
@@ -185,6 +234,82 @@ impl BlockTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paced_fixture() -> (std::cell::Cell<u64>, Vec<Task>) {
+        let t = Task {
+            pid: 1,
+            tid: 1,
+            comm: "a".into(),
+            patch_state: 0,
+            wchan: "0".into(),
+            stack: None,
+        };
+        (std::cell::Cell::new(0), vec![t])
+    }
+
+    #[test]
+    fn paced_scan_takes_at_most_its_share() {
+        let (clock, tasks) = paced_fixture();
+        let mut p = PacedScan::new(10);
+        let scans = std::cell::Cell::new(0);
+        let scan = || {
+            scans.set(scans.get() + 1);
+            clock.set(clock.get() + 1_000_000_000); // every scan takes 1 s
+            tasks.clone()
+        };
+        // First scan at 0 s, ends at 1 s: the next is not due before 1 s + 9 s.
+        assert_eq!(p.tasks(("demo", 1), || clock.get(), scan), tasks);
+        assert_eq!(scans.get(), 1);
+        for at in [2, 5, 9] {
+            clock.set(at * 1_000_000_000);
+            let got = p.tasks(
+                ("demo", 1),
+                || clock.get(),
+                || unreachable!("scan held back"),
+            );
+            assert_eq!(got, tasks, "the last scan's tasks stand in at {at} s");
+        }
+        clock.set(10_000_000_000);
+        p.tasks(("demo", 1), || clock.get(), scan);
+        assert_eq!(scans.get(), 2, "due again at 10 s");
+    }
+
+    #[test]
+    fn paced_scan_rescans_for_a_new_transition() {
+        let (clock, tasks) = paced_fixture();
+        let mut p = PacedScan::new(10);
+        let scans = std::cell::Cell::new(0);
+        let scan = || {
+            scans.set(scans.get() + 1);
+            clock.set(clock.get() + 1_000_000_000);
+            tasks.clone()
+        };
+        p.tasks(("demo", 1), || clock.get(), scan);
+        clock.set(2_000_000_000);
+        p.tasks(("demo", 0), || clock.get(), scan); // the same patch reversed
+        p.tasks(("other", 1), || clock.get(), scan); // another patch
+        assert_eq!(
+            scans.get(),
+            3,
+            "a new transition is scanned at once, inside the wait"
+        );
+    }
+
+    #[test]
+    fn paced_scan_at_full_share_never_waits() {
+        let (clock, tasks) = paced_fixture();
+        let mut p = PacedScan::new(100);
+        let scans = std::cell::Cell::new(0);
+        let scan = || {
+            scans.set(scans.get() + 1);
+            clock.set(clock.get() + 1_000_000_000);
+            tasks.clone()
+        };
+        for _ in 0..3 {
+            p.tasks(("demo", 1), || clock.get(), scan);
+        }
+        assert_eq!(scans.get(), 3);
+    }
 
     fn thread(root: &Path, pid: u32, tid: u32, comm: &str, state: &str, wchan: &str) {
         let t = root
