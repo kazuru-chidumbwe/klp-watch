@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 
 # The largest gap allowed between a probe firing and the kernel's log line for the same step, once both are on
@@ -174,12 +175,30 @@ def clock_steady(window_s=20.0, samples=11, wait_s=300.0):
         print(f"# clock drifting {ppm:.0f} ppm (time sync correcting?); waiting", file=sys.stderr)
 
 
+# A mark's clock read and its log line can be separated by a vCPU preemption (13 ms once on a Debian 12 guest), which
+# moves that one point's offset. `mark` therefore writes MARKS_PER_POINT marks in a row, and each calibration point
+# is the mark whose offset is the median of its group, so one delayed mark cannot move the calibration.
+MARKS_PER_POINT = 3
+
+
+def median_point(points):
+    """Of (mono_before_ns, mono_after_ns, printk_usec) points, the one whose offset is the median."""
+    ranked = sorted(points, key=lambda p: p[2] * 1000.0 - (p[0] + p[1]) / 2.0)
+    return ranked[len(ranked) // 2]
+
+
 def read_clock(path):
-    """Calibration points (mono_before_ns, mono_after_ns, printk_usec), oldest first."""
+    """Calibration points (mono_before_ns, mono_after_ns, printk_usec), oldest first: one per group of marks (the
+    fourth column names the group), the group's median; a line without a fourth column is a group of its own."""
     if not path or not os.path.exists(path):
         return []
+    groups = {}
     with open(path, encoding="utf-8") as f:
-        return [tuple(int(x) for x in line.split()) for line in f if line.strip()]
+        for i, line in enumerate(f):
+            v = [int(x) for x in line.split()]
+            if v:
+                groups.setdefault(v[3] if len(v) > 3 else -1 - i, []).append(tuple(v[:3]))
+    return sorted((median_point(g) for g in groups.values()), key=lambda p: p[2])
 
 
 def to_mono(points):
@@ -864,6 +883,21 @@ def self_test():
     except Fail as e:
         if e.check != "clock":
             failures.append(f"clock: a 20 ms slide failed at {e.check}")
+    # Median of a group: one of three marks delayed 13 ms between its clock read and its log line (a vCPU preempted)
+    # is not the calibration point; a line without a group column is a group of its own (files written before).
+    good = [(1_000_000, 1_000_200, 1_400), (2_000_000, 2_000_200, 2_400), (3_000_000, 3_000_200, 16_400)]
+    if median_point(good) != good[1]:
+        failures.append(f"clock median: {median_point(good)} chosen, expected {good[1]}")
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as tf:
+        for pt in good:
+            tf.write(f"{pt[0]} {pt[1]} {pt[2]} 1000000\n")
+        tf.write("9000000 9000200 9400\n")
+    try:
+        got = read_clock(tf.name)
+    finally:
+        os.unlink(tf.name)
+    if got != [good[1], (9_000_000, 9_000_200, 9_400)]:
+        failures.append(f"read_clock groups: {got}")
     # drift_ppm on known slopes: printk running 100 us per second faster than MONOTONIC is 100 ppm.
     pts = [(t * 1_000_000_000, t * 1_000_000_000, int(t * 1_000_100)) for t in range(11)]
     if abs(drift_ppm(pts) - 100.0) > 0.5:
@@ -909,7 +943,7 @@ def self_test():
                 failures.append(f"{label}: failed at {e.check}, expected {want or 'a pass'}")
     for f in failures:
         print("FAIL", f)
-    n = len(cases) + 19 + len(k2)
+    n = len(cases) + 21 + len(k2)
     print(f"self-test: {n - len(failures)} of {n} cases behave")
     return 1 if failures else 0
 
@@ -952,9 +986,11 @@ def main():
         print(f"clock drift {ppm:.1f} ppm" + ("" if ok else f" after waiting {a.wait:.0f} s"))
         return 0 if ok else 1
     if a.cmd == "mark":
-        t0, t1, usec = write_mark(a.text)
+        # The calibration marks come first, so the mark with the caller's text is the last line it looks for.
+        pts = [write_mark(f"{a.text} (clock {i})") for i in range(1, MARKS_PER_POINT)] + [write_mark(a.text)]
         with open(a.clock, "a", encoding="utf-8") as f:
-            f.write(f"{t0} {t1} {usec}\n")
+            for t0, t1, usec in pts:
+                f.write(f"{t0} {t1} {usec} {pts[0][0]}\n")
         return 0
     try:
         if a.cmd == "probes":

@@ -55,6 +55,13 @@ within 1 ms. So the runner waits (up to five minutes) until the two drift apart 
 before the first test, and a test during which they drift more than 2 ms fails as `clock`, the instrument's
 condition, not as `timing`.
 
+That wait covers the slew after boot, but time sync keeps correcting during a run: on an Ubuntu 24.04 guest
+`CLOCK_MONOTONIC` moved up to 10 ms against the printk clock in 20 s with systemd-timesyncd on, and under 0.4 ms
+with it off. Test guests should therefore run with time sync off from boot (`systemctl disable systemd-timesyncd`,
+or chronyd); the TAP header records whether it was on. A single mark can also land late in the log when its vCPU
+is preempted between reading the clock and writing the line, so each calibration point is three marks in a row and
+the oracle takes the one whose offset is the median.
+
 Every test runs twice: with eBPF (`klp-watch`, the trace) and without it (`klp-watch agent --no-ebpf`). Without
 eBPF there are no kernel events, so only the reconciliation and blocking-task checks apply, and the oracle
 checks that no event line appears.

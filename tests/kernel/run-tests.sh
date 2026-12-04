@@ -99,6 +99,13 @@ echo "# harness $commit${dirty:-}"
 echo "# kernel $(uname -r) $(uname -m)"
 echo "# modules $(awk '/^tag /{print $2}' "$MODS/SOURCES") sources sha256 $(sha256sum "$MODS/SOURCES" | cut -c1-16)"
 echo "# $(echo "$clockcheck" | tail -1) before the first test"
+# Time sync slews CLOCK_MONOTONIC during a run, not only after boot (10 ms in 20 s on Ubuntu 24.04), and a test the
+# slew crosses fails as `clock`. Test guests should run with it off from boot; the header records which it was.
+ts=off; for u in systemd-timesyncd chronyd chrony ntpd ntp; do
+	systemctl is-active --quiet "$u" 2>/dev/null && ts="on ($u)"
+done
+command -v systemctl > /dev/null || ts=unknown
+echo "# time sync $ts"
 echo "# modes $MODES; results $RESULTS"
 
 # ---- the tests ----
