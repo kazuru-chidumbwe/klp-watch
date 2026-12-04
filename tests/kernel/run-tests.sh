@@ -82,7 +82,7 @@ lsmod | awk '$1 ~ /^(test_klp|klpw_)/' | grep -q . && bail "test modules already
 # Right inputs: the modules were built for this kernel.
 [ -n "$MODS" ] || MODS=$RESULTS/modules
 if [ ! -f "$MODS/SOURCES" ]; then
-	"$HERE/modules.sh" "$MODS" > "$RESULTS.modules.log" 2>&1 || bail "building the test modules failed (see $RESULTS.modules.log)"
+	"$HERE/modules.sh" "$MODS" > "$RESULTS.modules.log" 2>&1 || bail "building the test modules failed: $(tail -1 "$RESULTS.modules.log" | cut -c1-200) (log $RESULTS.modules.log)"
 fi
 grep -q "^kernel $(uname -r)$" "$MODS/SOURCES" || bail "modules in $MODS were built for another kernel"
 

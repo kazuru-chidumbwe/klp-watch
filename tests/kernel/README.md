@@ -62,9 +62,12 @@ checks that no event line appears.
 The test patches are the kernel's own: `test_klp_livepatch`, `test_klp_atomic_replace`, `test_klp_callbacks_demo`,
 `test_klp_callbacks_busy` and `test_klp_callbacks_mod` from `tools/testing/selftests/livepatch/test_modules`
 (`lib/livepatch` before Linux 6.9). `modules.sh` fetches them from git.kernel.org for the running kernel's release
-series and builds them against its headers; no kernel source is kept in this repository. One patch module of
-our own is built with them: `klpw_fail.c`, a live patch whose target function does not exist, so
-`klp_enable_patch()` fails at the symbol lookup.
+series and builds them against its headers; no kernel source is kept in this repository. It keeps what it fetched
+per tag in `~/.cache/klpw-test-sources` (`KLPW_SOURCES_CACHE`), each file with its sha256 at fetch time, so a
+later run on the same machine needs no network; for throwaway guests, copy that folder in from the host. A path the
+tag does not have is not retried; a failed download is retried for about five minutes and then reported with curl's
+error, and the runner's `Bail out!` line carries it. One patch module of our own is built with them: `klpw_fail.c`,
+a live patch whose target function does not exist, so `klp_enable_patch()` fails at the symbol lookup.
 
 ## Tests
 
