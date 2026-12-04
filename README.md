@@ -4,7 +4,7 @@ klp-watch watches Linux kernel live patches. It tells you which patches are load
 finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is
 forced, stalls, or is disabled while its module stays loaded. It only observes; it never changes a patch.
 
-Three ways to use it:
+The commands:
 
 | Command | For | Needs |
 | --- | --- | --- |
@@ -12,6 +12,10 @@ Three ways to use it:
 | `klp-watch agent` | an always-on service: alerts in the journal, Prometheus metrics, webhooks (Slack, Teams, any JSON endpoint) and mail | root for eBPF; falls back to polling sysfs |
 | `klp-watch` | a trace: one JSON line per live patch event, for debugging a transition | root |
 | `klp-watch doctor` | what works on this kernel and why not, before you choose one of the above | root to attach the probes |
+
+Install: one statically linked x86_64 binary with its man page and systemd units, the same on every distribution;
+see [`docs/install.md`](docs/install.md). Prometheus alert rules, a Grafana dashboard, Wazuh rules and a logrotate
+file are in [`contrib/`](contrib). To build from source, see [Build](#build).
 
 It is written in Rust with [Aya](https://aya-rs.dev).
 
