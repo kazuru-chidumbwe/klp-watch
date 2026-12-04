@@ -166,11 +166,14 @@ sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom
 
 `--textfile` keeps the status metrics plus the agent's counters (`klp_watch_enable_failures_total`,
 `klp_watch_transitions_forced_total`, `klp_watch_alerts_total{code,severity}`, `klp_watch_ring_drops_total`,
-`klp_watch_ring_drops_read_errors_total` and others). `--json-log` appends the plain JSON lines to a file for Wazuh,
-Filebeat and similar tools. Before each line the agent checks that the path still names the file it has open and
-opens it again when it does not, so the file can be rotated by renaming it, with no signal and no `copytruncate`;
-`contrib/logrotate/klp-watch` rotates it weekly. The agent keeps when it first saw each transition in
-`/run/klp-watch/agent-state.json` (`--state`), so restarting it does not reset the age of a stalled transition.
+`klp_watch_ring_drops_read_errors_total` and others), a histogram of transition durations by target and how each
+ended, `klp_watch_transition_duration_seconds` (`completed`, `forced`, `reversed`, `cancelled` or `lost` with eBPF;
+`ended` without it, which sees only transitions that outlast a poll), and the number of tasks a running transition
+still waits for, `klp_watch_transition_tasks_pending`. `--json-log` appends the plain JSON lines to a file for
+Wazuh, Filebeat and similar tools. Before each line the agent checks that the path still names the file it has open
+and opens it again when it does not, so the file can be rotated by renaming it, with no signal and no
+`copytruncate`; `contrib/logrotate/klp-watch` rotates it weekly. The agent keeps when it first saw each transition
+in `/run/klp-watch/agent-state.json` (`--state`), so restarting it does not reset the age of a stalled transition.
 `contrib/systemd/klp-watch.service` runs the agent hardened, with a capability bounding set.
 
 ### Notifications

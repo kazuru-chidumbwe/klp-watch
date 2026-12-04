@@ -425,6 +425,14 @@ fn status_round(
     if let Ok(Some(list)) = &patches {
         clock.since = status::transition_since(&clock.since, list, now);
     }
+    // Progress of a running transition: the tasks not yet in its target state.
+    out.counters.transitions.tasks_pending = match &patches {
+        Ok(Some(list)) => list.iter().find(|p| p.transition == Some(true)).map(|p| {
+            let target = i64::from(p.enabled == Some(true));
+            tasks::blocking(tasks::scan(Path::new(PROC), false), target).len() as u64
+        }),
+        _ => None,
+    };
     clock.save(o.priority);
     let report = status::evaluate(Inputs {
         kernel: kernel_release(),
@@ -513,6 +521,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         None
     };
     let source = if tracer.is_some() { "ebpf" } else { "poll" };
+    out.counters.ebpf = tracer.is_some();
     out.emit(&Record::Start {
         version: env!("CARGO_PKG_VERSION").to_string(),
         kernel: kernel_release(),

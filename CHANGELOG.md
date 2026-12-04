@@ -5,6 +5,10 @@
 - Releases ship as a tarball: a statically linked x86_64 binary, a man page built from its `--help` texts
   (`scripts/man.sh`), the contrib files and an install guide (`docs/install.md`). `scripts/release.sh` builds it
   reproducibly from a clean tree.
+- New agent metrics: `klp_watch_transition_duration_seconds`, a histogram of transition durations by target and
+  result (`completed`, `forced`, `reversed`, `cancelled`, `lost`; `ended` without eBPF), and
+  `klp_watch_transition_tasks_pending`, the tasks a running transition still waits for. The patch is not a label:
+  the probes read scalar arguments only, and the patch's name is not one of them.
 - Fix: a restarted agent counted the age of a transition from the restart, so after `Restart=on-failure` or an
   upgrade a transition that had already stalled raised `transition-stalled` only after another `--stall-after`
   (600 s by default). The agent now saves its transition clock every status round (`--state`, default

@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     record::Record,
     status::{Finding, Severity},
+    transitions::TransitionMetrics,
 };
 
 /// syslog priorities, as journald reads them from a `<N>` prefix on a line of a service's output.
@@ -170,6 +171,10 @@ pub struct Counters {
     pub ring_drops: u64,
     /// Reads of the DROPS map that failed or went backwards (see [`DropCount`]).
     pub ring_drops_read_errors: u64,
+    /// Transition durations and results, and the tasks a running transition waits for.
+    pub transitions: TransitionMetrics,
+    /// Transitions are taken from the kernel events (eBPF) rather than sysfs.
+    pub ebpf: bool,
 }
 
 /// The ring buffer drop count as klp-watch knows it, merged from each read of the eBPF program's per-CPU counter.
@@ -212,6 +217,7 @@ impl DropCount {
 
 impl Counters {
     pub fn count(&mut self, r: &Record) {
+        self.transitions.record(r, self.ebpf);
         match r {
             Record::Klp { function, ret, .. } => {
                 *self.kernel_events.entry(function.clone()).or_default() += 1;
@@ -301,6 +307,7 @@ impl Counters {
              keeps its last good value until a read succeeds.",
             vec![(String::new(), self.ring_drops_read_errors)],
         );
+        s.push_str(&self.transitions.prometheus());
         s
     }
 }

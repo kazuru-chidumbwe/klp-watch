@@ -11,5 +11,6 @@ pub mod record;
 pub mod status;
 pub mod sysfs;
 pub mod tasks;
+pub mod transitions;
 
 pub use record::Record;
