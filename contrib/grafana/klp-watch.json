@@ -185,6 +185,32 @@
       ],
       "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none", "textMode": "value_and_name" },
       "fieldConfig": { "defaults": { "mappings": [ { "type": "value", "options": { "0": { "text": "polling", "color": "orange" }, "1": { "text": "eBPF", "color": "green" } } } ] }, "overrides": [] }
+    },
+    {
+      "id": 11,
+      "type": "bargauge",
+      "title": "Transitions by result",
+      "description": "Transitions that ended in the selected range, by target and how they ended. completed is normal; forced, cancelled and lost need a look. Without eBPF the agent sees only transitions that outlast a poll, and counts them as ended.",
+      "gridPos": { "x": 0, "y": 26, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (target, result) (increase(klp_watch_transition_duration_seconds_count{instance=~\"$instance\"}[$__range]))", "legendFormat": "{{target}} {{result}}" }
+      ],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "orientation": "horizontal", "displayMode": "basic" },
+      "fieldConfig": { "defaults": { "decimals": 0, "min": 0 }, "overrides": [] }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Tasks a transition waits for",
+      "description": "Tasks not yet switched to the running transition's target. It falls to 0 as the transition completes; a count that stays up marks a stalled transition, and the agent's blocked lines name the tasks.",
+      "gridPos": { "x": 12, "y": 26, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "targets": [
+        { "refId": "A", "expr": "klp_watch_transition_tasks_pending{instance=~\"$instance\"}", "legendFormat": "{{instance}}" }
+      ],
+      "fieldConfig": { "defaults": { "decimals": 0, "custom": { "drawStyle": "line", "fillOpacity": 10 } }, "overrides": [] },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" } }
     }
   ]
 }

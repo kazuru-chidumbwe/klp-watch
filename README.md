@@ -201,9 +201,9 @@ resolution is sent when its alert was sent. A message as Slack receives it:
 
 `contrib/grafana/klp-watch.json` is a dashboard for the same metrics: status per host, modules left without their
 patch, time since the last check, every live patch with its state, kernel releases, time in transition, alerts by
-code, failed enables, forced transitions, and whether each agent traces with eBPF. Import it and pick the Prometheus
-data source. `scripts/check-grafana.py` runs every panel query against a Prometheus fed with real metrics and imports
-the dashboard through Grafana's API.
+code, failed enables, forced transitions, whether each agent traces with eBPF, transitions by result, and the tasks
+a running transition waits for. Import it and pick the Prometheus data source. `scripts/check-grafana.py` runs every
+panel query against a Prometheus fed with real metrics and imports the dashboard through Grafana's API.
 
 ### Wazuh
 
