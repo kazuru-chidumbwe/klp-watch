@@ -27,6 +27,9 @@ klp-watch's output with it:
   debug on for `kernel/livepatch` (the runner turns it on and restores it), it also logs every task it could not
   switch and why ("is sleeping on function ..."). These are the lines the kernel's own livepatch selftests check.
 - **sysfs**, read directly by the oracle.
+- **The kernel's list of kprobes** (`/sys/kernel/debug/kprobes/list`) and **its count of eBPF program runs**
+  (`run_cnt` in each program's fdinfo, with `kernel.bpf_stats_enabled` on for the test and restored after it),
+  for the probe and ring buffer tests.
 
 From those, three claims are tested:
 
@@ -59,7 +62,9 @@ checks that no event line appears.
 The test patches are the kernel's own: `test_klp_livepatch`, `test_klp_atomic_replace`, `test_klp_callbacks_demo`,
 `test_klp_callbacks_busy` and `test_klp_callbacks_mod` from `tools/testing/selftests/livepatch/test_modules`
 (`lib/livepatch` before Linux 6.9). `modules.sh` fetches them from git.kernel.org for the running kernel's release
-series and builds them against its headers; no kernel source is kept in this repository.
+series and builds them against its headers; no kernel source is kept in this repository. One patch module of
+our own is built with them: `klpw_fail.c`, a live patch whose target function does not exist, so
+`klp_enable_patch()` fails at the symbol lookup.
 
 ## Tests
 
@@ -72,6 +77,12 @@ series and builds them against its headers; no kernel source is kept in this rep
 | `test-atomic-replace` | a cumulative patch replaces an earlier one |
 | `test-enable-fails` | a patch whose pre-patch callback fails, so the kernel cancels it |
 | `test-start-mid-transition` | klp-watch started while a transition is already held |
+| `test-enable-nosymbol` | a patch naming a function the kernel does not have (`klpw_fail`): the enable fails before any transition |
+| `test-probes` | the kernel's kprobe list holds exactly the probes klp-watch reports, live, and none once it stops |
+| `test-ring-pressure` | klp-watch is stopped while `klpw_fail` is loaded until its programs ran more often than the ring holds; every run must be an event or a counted drop (eBPF only) |
+
+Each test has 300 s; a test that needs longer says so in its header (`# klpw-timeout: S`). `test-ring-pressure`
+takes 900 s, because filling the ring needs about 2,500 failed loads (104 ms each on 5.15).
 
 ## Known gap: a function the compiler inlined
 
@@ -125,5 +136,7 @@ earlier labs:
 
 The oracle itself is tested first: `python3 oracle.py self-test` feeds it a correct transition and one
 mutation per check (a dropped event, a swapped pair, an extra event, a late event, a wrong return, a wrong
-direction, a missing completion attempt, a drop counter, a drop count marked unknown, a stale sysfs view), and each
-must fail at its own check. The runner bails out if it does not.
+direction, a missing completion attempt, a drop counter, a drop count marked unknown, a stale sysfs view; for the
+probe, ring and failed-enable checks, a missing, repeated, disabled or leaked kprobe, drops not reported or not
+adding up, and a failed enable reported as applied), and each must fail at its own check. The runner bails out if
+it does not.
