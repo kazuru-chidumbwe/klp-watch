@@ -231,7 +231,9 @@ inlined_into() {
 	end=$(sort /proc/kallsyms | awk -v a="$caller" 'f && $1 != a {print $1; exit} $1 == a {f = 1}')
 	dis=$(objdump -d /proc/kcore --start-address="0x$caller" --stop-address="0x$end" 2>/dev/null)
 	[ "$(echo "$dis" | grep -c ':')" -gt 3 ] || return 2
-	if echo "$dis" | grep -qiE "(call|jmp)[[:space:]]+0x0*$callee\\b"; then return 1; fi
+	# objdump prints the 64-bit forms as callq/jmpq on older binutils (Rocky 9: a tail jump "jmpq 0x..." to CALLEE)
+	# and as call/jmp on newer ones; both mean CALLEE runs out of line.
+	if echo "$dis" | grep -qiE "(call|jmp)q?[[:space:]]+0x0*$callee\\b"; then return 1; fi
 	return 0
 }
 
