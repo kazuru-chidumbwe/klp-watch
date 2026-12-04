@@ -155,3 +155,62 @@ tests:
                 Reading the eBPF drop counter failed, so klp_watch_ring_drops_total keeps its last good value and
                 the number of lost live patch events may be higher. The journal of klp-watch on the host shows
                 "read DROPS failed".
+
+  # Status unreadable for 15 minutes, lost ring events, and an agent without eBPF for an hour fire; the controls do
+  # not: h8 is an agent with eBPF and readable status, h9 a host with only the status timer (no agent_up series).
+  - interval: 5m
+    input_series:
+      - series: 'klp_watch_status{instance="h7"}'
+        values: '3x20'
+      - series: 'klp_watch_status{instance="h8"}'
+        values: '0x20'
+      - series: 'klp_watch_ring_drops_total{instance="h7"}'
+        values: '0 0 0 4x17'
+      - series: 'klp_watch_ring_drops_total{instance="h8"}'
+        values: '0x20'
+      - series: 'klp_watch_transitions_forced_total{instance="h7"}'
+        values: '2x20'
+      - series: 'klp_watch_agent_up{instance="h7"}'
+        values: '1x20'
+      - series: 'klp_watch_agent_ebpf{instance="h7"}'
+        values: '0x20'
+      - series: 'klp_watch_agent_up{instance="h8"}'
+        values: '1x20'
+      - series: 'klp_watch_agent_ebpf{instance="h8"}'
+        values: '1x20'
+      - series: 'klp_watch_agent_ebpf{instance="h9"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: LivePatchStatusUnknown
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LivePatchStatusUnknown
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: h7}
+            exp_annotations:
+              summary: "klp-watch cannot read live patch state on h7"
+              description: "Run `klp-watch status` on the host to see the error."
+      - eval_time: 10m
+        alertname: KlpWatchEventsLost
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: KlpWatchEventsLost
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: h7}
+            exp_annotations:
+              summary: "klp-watch lost kernel events on h7"
+              description: "The eBPF ring buffer was full; some live patch events were not recorded."
+      - eval_time: 65m
+        alertname: LivePatchTransitionForced
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: KlpWatchWithoutEbpf
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: KlpWatchWithoutEbpf
+        exp_alerts:
+          - exp_labels: {severity: info, instance: h7}
+            exp_annotations:
+              summary: "klp-watch agent runs without eBPF on h7"
+              description: "Failed enables and forced transitions are not seen; status alerts still work."
