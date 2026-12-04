@@ -101,7 +101,7 @@ load_lp() { load_lp_nowait "$@"; loop_until 60 lp_settled "$1" || fail "setup: $
 # load_failing_lp MOD [params]: insmod must fail (the patch must not enable)
 load_failing_lp() {
 	local m=$1; shift; log "insmod $m $* (expected to fail)"
-	if insmod "$(ko "$m")" "$@" 2>/dev/null; then fail "setup: $m loaded, but was expected to fail"; fi
+	if insmod "$(ko "$m")" "$@" 2> "$KLPW_WORK/insmod-$m.err"; then fail "setup: $m loaded, but was expected to fail"; fi
 }
 disable_lp_nowait() { log "disable $1"; echo 0 > "$LP/$1/enabled"; }
 disable_lp() { disable_lp_nowait "$1"; loop_until 60 lp_gone "$1" || fail "setup: $1 not removed from $LP"; }
@@ -112,6 +112,36 @@ unload_mod() {
 	loop_until 10 mod_gone "$1" || fail "setup: $1 still in /sys/module"
 }
 set_param() { log "set $1.$2=$3"; echo "$3" > "/sys/module/$1/parameters/$2"; }
+
+# ---- the kernel's view of klp-watch's probes and programs ----
+
+KPROBES_LIST=/sys/kernel/debug/kprobes/list
+# klp_kprobes: the kernel's registered kprobes on live patch functions, one "TYPE FUNCTION [FLAGS]" line each
+# (TYPE k for an entry probe, r for a return probe; FLAGS such as [FTRACE], [DISABLED], [GONE]), sorted.
+klp_kprobes() {
+	awk '$3 ~ /^klp_/ {f = $3; sub(/\+0x0$/, "", f); x = ""; for (i = 4; i <= NF; i++) x = x " " $i; print $2 " " f x}' \
+		"$KPROBES_LIST" | sort
+}
+# bpf_stats_on: have the kernel count every eBPF program run (kernel.bpf_stats_enabled); cleanup restores it.
+bpf_stats_on() {
+	[ -f "$KLPW_WORK/bpf_stats.saved" ] || cat /proc/sys/kernel/bpf_stats_enabled > "$KLPW_WORK/bpf_stats.saved"
+	echo 1 > /proc/sys/kernel/bpf_stats_enabled || fail "setup: cannot set kernel.bpf_stats_enabled"
+}
+# prog_runs PID: "RUNS PROGRAMS": the kernel's count of runs of PID's eBPF programs (run_cnt summed over its
+# program file descriptors) and how many programs it holds.
+prog_runs() {
+	local fd
+	for fd in /proc/"$1"/fd/*; do
+		case $(readlink "$fd") in anon_inode:bpf-prog*) cat /proc/"$1"/fdinfo/"${fd##*/}" ;; esac
+	done | awk '/^run_cnt:/ {s += $2} /^prog_type:/ {n++} END {print s + 0, n + 0}'
+}
+# ringbuf_bytes PID: the size of PID's eBPF ring buffer (max_entries of its map of type 27, BPF_MAP_TYPE_RINGBUF).
+ringbuf_bytes() {
+	local fd
+	for fd in /proc/"$1"/fd/*; do
+		case $(readlink "$fd") in anon_inode:bpf-map*) cat /proc/"$1"/fdinfo/"${fd##*/}"; echo ;; esac
+	done | awk '/^map_type:/ {t = $2} /^max_entries:/ {if (t == 27) print $2} /^$/ {t = ""}'
+}
 
 # ---- klp-watch under test ----
 
@@ -189,7 +219,10 @@ assert() {  # assert ID CMD...: CMD must succeed
 
 cleanup() {
 	local rc=$?
+	# A stopped klp-watch (test-ring-pressure) must be resumed before it can act on SIGTERM.
+	[ -n "$WATCH_PID" ] && kill -CONT "$WATCH_PID" 2>/dev/null
 	[ -n "$WATCH_PID" ] && kill -TERM "$WATCH_PID" 2>/dev/null && wait "$WATCH_PID" 2>/dev/null
+	[ -f "$KLPW_WORK/bpf_stats.saved" ] && cat "$KLPW_WORK/bpf_stats.saved" > /proc/sys/kernel/bpf_stats_enabled
 	# Release a held transition, disable and remove what the test loaded, in reverse order.
 	[ -w /sys/module/test_klp_callbacks_busy/parameters/block_transition ] &&
 		echo 0 > /sys/module/test_klp_callbacks_busy/parameters/block_transition
@@ -201,7 +234,7 @@ cleanup() {
 		loop_until 30 lp_gone "$(basename "$p")"
 	done
 	local m
-	for m in $(lsmod | awk '$1 ~ /^test_klp/ {print $1}'); do rmmod "$m" 2>/dev/null; done
+	for m in $(lsmod | awk '$1 ~ /^(test_klp|klpw_)/ {print $1}'); do rmmod "$m" 2>/dev/null; done
 	if [ -z "$KLPW_TEST_REPORTED$KLPW_TEST_FAILED" ]; then
 		# Ended without a result line: an undeclared exit counts as a failure.
 		echo "not ok - $test_name: ended without a result (exit $rc)"

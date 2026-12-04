@@ -77,7 +77,7 @@ grep -q '^kernel/livepatch/transition.c:[0-9]* \[livepatch\]klp_init_transition 
 
 # A clean start: nothing patched, no test module loaded.
 [ -z "$(ls /sys/kernel/livepatch 2>/dev/null)" ] || bail "live patches already loaded: $(ls /sys/kernel/livepatch)"
-lsmod | awk '$1 ~ /^test_klp/' | grep -q . && bail "test modules already loaded"
+lsmod | awk '$1 ~ /^(test_klp|klpw_)/' | grep -q . && bail "test modules already loaded"
 
 # Right inputs: the modules were built for this kernel.
 [ -n "$MODS" ] || MODS=$RESULTS/modules
@@ -107,7 +107,7 @@ n=0; total=$(( ${#TESTS[@]} * $(echo $MODES | wc -w) ))
 echo "1..$total"
 pass=0 fail=0 declared=0 probe=0 xfail=0 xpass=0
 leaked() {
-	[ -n "$(ls /sys/kernel/livepatch 2>/dev/null)" ] || lsmod | awk '$1 ~ /^test_klp/' | grep -q .
+	[ -n "$(ls /sys/kernel/livepatch 2>/dev/null)" ] || lsmod | awk '$1 ~ /^(test_klp|klpw_)/' | grep -q .
 }
 for mode in $MODES; do
 	for t in "${TESTS[@]}"; do
@@ -138,7 +138,7 @@ for mode in $MODES; do
 			line="not ok - $t: left a patch or module loaded"
 			for p in /sys/kernel/livepatch/*; do [ -e "$p" ] && echo 0 > "$p/enabled"; done
 			sleep 3
-			for m in $(lsmod | awk '$1 ~ /^test_klp/ {print $1}'); do rmmod "$m"; done
+			for m in $(lsmod | awk '$1 ~ /^(test_klp|klpw_)/ {print $1}'); do rmmod "$m"; done
 			leaked && { echo "${line/ - / $n - } [$mode]"; bail "cannot clean up after $t; later tests would start dirty"; }
 		fi
 		echo "${line/ - / $n - } [$mode]"

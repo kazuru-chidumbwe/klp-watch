@@ -10,6 +10,11 @@ that record. Every failure names the check that caught it, so a watched failure 
   oracle.py transitions --mode M --kmsg F --watch F   kernel transition steps vs klp-watch's events
   oracle.py blocked --mode M --kmsg F --watch F --patch P --function FN
   oracle.py quiet --mode M --kmsg F --watch F         negative control: nothing happened, nothing reported
+  oracle.py enable-failed --mode M --kmsg F --watch F --patch P --symbol S
+                                                      a patch naming a missing symbol: entry, error return, nothing else
+  oracle.py probes --mode M --watch F --kprobes-before F --kprobes-during F --kprobes-after F
+                                                      the kernel's kprobe list against klp-watch's probe records
+  oracle.py ring --watch F --runs N --ring-bytes N    ring overflow: events + counted drops = program runs
   oracle.py reconcile --status F                      klp-watch status against sysfs, read here
   oracle.py clock-steady [--wait S]                   wait until NTP is not slewing CLOCK_MONOTONIC (runner preflight)
   oracle.py self-test                                 the checks above on known-equal and known-different input
@@ -385,6 +390,130 @@ def check_quiet(kmsg, watch, mode):
     return []
 
 
+# ---------------------------------------------------------------- probes and the ring buffer
+
+# The probes klp-watch attaches (klp-watch-common PROBES), as the kernel lists them: k for a function entry, r for
+# a return probe. Written out here, not read from klp-watch, so a probe klp-watch silently stops attaching fails.
+EXPECTED_PROBES = sorted([("k", "klp_enable_patch"), ("r", "klp_enable_patch"), ("k", "klp_init_transition"),
+                          ("k", "klp_start_transition"), ("k", "klp_try_complete_transition"),
+                          ("k", "klp_complete_transition"), ("k", "klp_force_transition"),
+                          ("k", "klp_reverse_transition"), ("k", "klp_cancel_transition")])
+# Kernel kprobe flags that mean the probe is registered but does not fire.
+DEAD_FLAGS = ("[DISABLED]", "[GONE]")
+
+
+def read_kprobes(path):
+    """lib.sh klp_kprobes output: (type, function, flags) per registered kprobe on a klp_ function."""
+    out = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 2:
+                out.append((parts[0], parts[1], " ".join(parts[2:])))
+    return out
+
+
+def check_probes(watch, mode, before, during, after):
+    """The kernel's own list of kprobes against what klp-watch said it attached: in eBPF mode exactly the expected
+    probes, live, while klp-watch runs; none in polling mode; none left once it has stopped."""
+    if before:
+        raise Fail("premise", f"kprobes on live patch functions before klp-watch started: {before}")
+    common(watch)
+    records = [r for r in watch if r["event"] == "probe"]
+    if mode == "noebpf":
+        if during or records:
+            raise Fail("mode", f"polling mode: kernel kprobes {during}, probe records {len(records)}")
+    else:
+        got = sorted((t, fn) for t, fn, _ in during)
+        if got != EXPECTED_PROBES:
+            missing = sorted(set(EXPECTED_PROBES) - set(got))
+            extra = sorted(set(got) - set(EXPECTED_PROBES)) or [p for p in got if got.count(p) > 1]
+            raise Fail("probe-kernel", f"kernel's kprobe list: missing {missing}, extra or repeated {extra}")
+        dead = [(t, fn, fl) for t, fn, fl in during if any(d in fl for d in DEAD_FLAGS)]
+        if dead:
+            raise Fail("probe-state", f"registered but not firing: {dead}")
+        said = sorted(("r" if r["on_return"] else "k", r["function"]) for r in records if r["attached"])
+        if said != EXPECTED_PROBES or len(records) != len(EXPECTED_PROBES):
+            raise Fail("probe-records", f"klp-watch reported {said} attached of {len(records)} probe records; "
+                                        f"the kernel lists {got}")
+    if after:
+        raise Fail("probe-leak", f"kprobes left after klp-watch stopped: {after}")
+    return [f"kernel kprobes during the run: {len(during)}"
+            + (f" flags {sorted({fl for _, _, fl in during if fl})}" if any(fl for _, _, fl in during) else "")]
+
+
+def check_ring(watch, runs, ring_bytes):
+    """Ring buffer pressure: klp-watch was stopped while its programs ran more often than the ring holds. Every
+    program run is either an event in the output or a counted drop; none is lost silently."""
+    if not watch or watch[0]["event"] != "start" or watch[-1]["event"] != "stop":
+        raise Fail("output", "the output does not run from a start to a stop record")
+    stop = watch[-1]
+    klp = [r for r in watch if r["event"] == "klp"]
+    if stop.get("drops_unknown"):
+        raise Fail("drops-unknown", "the stop record says the drop count is unknown")
+    if stop.get("malformed", 0):
+        raise Fail("malformed", f"{stop['malformed']} malformed records")
+    if stop.get("events") != len(klp):
+        raise Fail("output", f"stop counts {stop.get('events')} events, output has {len(klp)}")
+    drops = stop.get("drops", 0)
+    # Premise: the ring really overflowed (each record is 56 bytes: a 48-byte event and the 8-byte header).
+    if runs <= ring_bytes // 56:
+        raise Fail("premise", f"the programs ran {runs} times, the ring holds {ring_bytes // 56} records")
+    if drops == 0:
+        raise Fail("drops-silent", f"{runs} program runs, {len(klp)} events and no drop reported")
+    if len(klp) + drops != runs:
+        raise Fail("accounting", f"{runs} program runs, but {len(klp)} events + {drops} drops = {len(klp) + drops}")
+    return [f"runs={runs} events={len(klp)} drops={drops} ring_records={ring_bytes // 56}"]
+
+
+# The kernel's line when a live patch names a function that does not exist (kernel/livepatch/core.c,
+# klp_find_object_symbol); klp_init_patch() fails before "enabling patch" is printed.
+NOSYMBOL_LINE = re.compile(r"^livepatch: symbol '(?P<s>[^']+)' not found in symbol table$")
+
+
+def check_enable_failed(kmsg, watch, mode, truth, patch, symbol, clock=(), bound_ms=BOUND_MS):
+    """A patch whose target symbol does not exist: klp_enable_patch was entered and returned an error, nothing
+    else happened, and klp-watch does not leave the patch reported as present."""
+    lines = [r for r in kmsg if (m := NOSYMBOL_LINE.match(r[3])) and m["s"] == symbol]
+    if not lines:
+        raise Fail("premise", f"no 'symbol '{symbol}' not found' line in the kernel log")
+    if kernel_steps(kmsg)[0]:
+        raise Fail("premise", "the kernel logged transition steps; the enable did not fail at the symbol lookup")
+    insmod = [r[1] for r in kmsg if r[3].startswith(f"klpw-test: insmod {patch}")]
+    if not insmod:
+        raise Fail("premise", f"no insmod line for {patch} in the kernel log")
+    klp = common(watch)
+    notes = []
+    if mode == "noebpf":
+        if klp or any(r["event"] == "probe" for r in watch):
+            raise Fail("mode", "polling mode printed probe or kernel event lines")
+    else:
+        got = [(r["function"], "ret" if r.get("ret") is not None else "entry") for r in klp]
+        want = [("klp_enable_patch", "entry"), ("klp_enable_patch", "ret")]
+        if got != want:
+            if [g for g in got if g in want] != want or len(got) < len(want):
+                raise Fail("missing", f"kernel events {got}, expected {want}")
+            raise Fail("extra", f"kernel events {got}, expected only {want}")
+        ret = klp[1]["ret"]
+        if ret >= 0:
+            raise Fail("ret", f"klp_enable_patch returned {ret}, the kernel logged a failure")
+        mono, unc_ms, cal = to_mono(clock)
+        limit = (bound_ms + unc_ms) * 1e6
+        start, line = mono(insmod[-1]), mono(lines[-1][1])
+        if not start - limit <= klp[0]["ts_ns"] <= line + limit:
+            raise Fail("timing", f"klp_enable_patch entry {(klp[0]['ts_ns'] - start) / 1e6:.3f} ms after the insmod "
+                                 f"line, {(line - klp[0]['ts_ns']) / 1e6:.3f} ms before the kernel's line")
+        if klp[1]["ts_ns"] < line - limit:
+            raise Fail("timing", f"klp_enable_patch returned {(line - klp[1]['ts_ns']) / 1e6:.3f} ms before the "
+                                 f"kernel's 'not found' line")
+        notes.append(f"ret={ret} entry_after_insmod_ms={(klp[0]['ts_ns'] - start) / 1e6:.3f} "
+                     f"ret_after_line_ms={(klp[1]['ts_ns'] - line) / 1e6:.3f}")
+    check_final(watch, truth)
+    seen = any(r["event"] == "sysfs" and r["patch"] == patch and r["present"] for r in watch)
+    notes.append(f"sysfs: {patch} {'seen briefly' if seen else 'not seen'}")
+    return notes
+
+
 # ---------------------------------------------------------------- sysfs
 
 def read_sysfs(root="/sys/kernel/livepatch"):
@@ -469,6 +598,80 @@ def _fixture():
     watch.append({"event": "stop", "wall_ns": 0, "events": sum(r["event"] == "klp" for r in watch), "drops": 0,
                   "malformed": 0})
     return kmsg, watch
+
+
+def k2_cases():
+    """(label, call, expected failing check or None) for the probe, ring and failed-enable checks."""
+    import copy
+    start = {"event": "start", "version": "t", "kernel": "t", "wall_ns": 0}
+
+    def stop(events, drops=0, **kw):
+        return {"event": "stop", "wall_ns": 0, "events": events, "drops": drops, "malformed": 0, **kw}
+
+    # Probes: the kernel lists exactly the expected probes while klp-watch runs, and klp-watch says so too.
+    prec = [{"event": "probe", "function": fn, "program": "p", "on_return": t == "r", "attached": True}
+            for t, fn in EXPECTED_PROBES]
+    pw = [start] + prec + [stop(0)]
+    during = [(t, fn, "[FTRACE]") for t, fn in EXPECTED_PROBES]
+
+    def probes(w=pw, mode="ebpf", before=(), dur=during, after=()):
+        return lambda: check_probes(w, mode, list(before), list(dur), list(after))
+    unattached = copy.deepcopy(pw)
+    unattached[3]["attached"] = False
+    cases = [("probes: clean", probes(), None),
+             ("probes: polling, none", probes([start, stop(0)], "noebpf", dur=[]), None),
+             ("probes: one before start", probes(before=[during[0]]), "premise"),
+             ("probes: one missing in the kernel", probes(dur=during[1:]), "probe-kernel"),
+             ("probes: one repeated in the kernel", probes(dur=during + [during[0]]), "probe-kernel"),
+             ("probes: one disabled", probes(dur=during[:-1] + [(*during[-1][:2], "[DISABLED][FTRACE]")]),
+              "probe-state"),
+             ("probes: klp-watch says one is not attached", probes(unattached), "probe-records"),
+             ("probes: one left after stop", probes(after=[during[2]]), "probe-leak"),
+             ("probes: polling with kprobes", probes([start, stop(0)], "noebpf"), "mode")]
+
+    # Ring: 10,000 program runs into a 256 KiB ring (4681 records).
+    def ring(events, drops, runs=10_000, **kw):
+        w = [start] + [{"event": "klp", "function": "klp_try_complete_transition", "ts_ns": i} for i in range(events)]
+        w.append(stop(events, drops, **kw))
+        return lambda: check_ring(w, runs, 262_144)
+    cases += [("ring: every run accounted for", ring(4700, 5300), None),
+              ("ring: no drop reported", ring(4700, 0), "drops-silent"),
+              ("ring: runs missing from both", ring(4700, 5000), "accounting"),
+              ("ring: never overflowed", ring(4000, 0, runs=4000), "premise"),
+              ("ring: drop count unknown", ring(4700, 5300, drops_unknown=True), "drops-unknown")]
+
+    # A failed enable at the symbol lookup, as the kernel logs it and as klp-watch reports it.
+    p, s = "klpw_fail", "klpw_lab_no_such_function"
+    kmsg = [(0, 50_000, 6, f"klpw-test: insmod {p}  (expected to fail)"),
+            (1, 80_000, 3, f"livepatch: symbol '{s}' not found in symbol table")]
+
+    def ev(usec, **kw):
+        return {"event": "klp", "function": "klp_enable_patch", "ts_ns": usec * 1000, "wall_ns": 0, "pid": 1,
+                "tid": 1, "comm": "insmod", **kw}
+    ew = [start, prec[0], ev(50_200), ev(80_100, ret=-22),
+          {"event": "sysfs", "wall_ns": 0, "patch": p, "present": True, "enabled": "0", "transition": "0"},
+          {"event": "sysfs", "wall_ns": 0, "patch": p, "present": False}, stop(2)]
+    quiet = [start, ew[4], ew[5], stop(0)]
+
+    def failed(w=ew, k=kmsg, mode="ebpf"):
+        return lambda: check_enable_failed(k, w, mode, {}, p, s)
+
+    def edit(fn):
+        w = copy.deepcopy(ew)
+        fn(w)
+        w[-1]["events"] = sum(r["event"] == "klp" for r in w)
+        return w
+    cases += [("enable-failed: clean", failed(), None),
+              ("enable-failed: polling, clean", failed(quiet, mode="noebpf"), None),
+              ("enable-failed: no kernel line", failed(k=kmsg[:1]), "premise"),
+              ("enable-failed: return 0", failed(edit(lambda w: w[3].update(ret=0))), "ret"),
+              ("enable-failed: no return event", failed(edit(lambda w: w.pop(3))), "missing"),
+              ("enable-failed: a transition event too",
+               failed(edit(lambda w: w.insert(3, dict(ev(60_000), function="klp_init_transition")))), "extra"),
+              ("enable-failed: entry before insmod", failed(edit(lambda w: w[2].update(ts_ns=20_000_000))), "timing"),
+              ("enable-failed: still reported present", failed(edit(lambda w: w.pop(5))), "sysfs"),
+              ("enable-failed: polling printed events", failed(ew, mode="noebpf"), "mode")]
+    return cases
 
 
 def self_test():
@@ -617,9 +820,19 @@ def self_test():
                  "livepatch: 'p': reversing transition from patching to unpatching"):
         if [s["function"] for s in kernel_steps([(0, 0, 7, line)])[0]] != ["klp_reverse_transition"]:
             failures.append(f"reverse line not recognised: {line}")
+    k2 = k2_cases()
+    for label, run, want in k2:
+        try:
+            run()
+            if want:
+                failures.append(f"{label}: passed, expected {want}")
+        except Fail as e:
+            if e.check != want:
+                failures.append(f"{label}: failed at {e.check}, expected {want or 'a pass'}")
     for f in failures:
         print("FAIL", f)
-    print(f"self-test: {len(cases) + 14 - len(failures)} of {len(cases) + 14} cases behave")
+    n = len(cases) + 14 + len(k2)
+    print(f"self-test: {n - len(failures)} of {n} cases behave")
     return 1 if failures else 0
 
 
@@ -639,6 +852,12 @@ def main():
     ap.add_argument("--clock")
     ap.add_argument("--text")
     ap.add_argument("--wait", type=float, default=300.0)
+    ap.add_argument("--symbol")
+    ap.add_argument("--kprobes-before")
+    ap.add_argument("--kprobes-during")
+    ap.add_argument("--kprobes-after")
+    ap.add_argument("--runs", type=int)
+    ap.add_argument("--ring-bytes", type=int)
     a = ap.parse_args()
     if a.cmd == "kmsg-dump":
         for seq, usec, prio, msg in kmsg_dump(a.after):
@@ -656,7 +875,12 @@ def main():
             f.write(f"{t0} {t1} {usec}\n")
         return 0
     try:
-        if a.cmd == "reconcile":
+        if a.cmd == "probes":
+            notes = check_probes(read_watch(a.watch), a.mode, read_kprobes(a.kprobes_before),
+                                 read_kprobes(a.kprobes_during), read_kprobes(a.kprobes_after))
+        elif a.cmd == "ring":
+            notes = check_ring(read_watch(a.watch), a.runs, a.ring_bytes)
+        elif a.cmd == "reconcile":
             with open(a.status, encoding="utf-8") as f:
                 status = json.load(f)
             notes = check_reconcile(status, read_sysfs() or {})
@@ -668,6 +892,9 @@ def main():
                 notes = check_blocked(kmsg, watch, a.mode, a.patch, a.function)
             elif a.cmd == "quiet":
                 notes = check_quiet(kmsg, watch, a.mode)
+            elif a.cmd == "enable-failed":
+                notes = check_enable_failed(kmsg, watch, a.mode, read_sysfs() or {}, a.patch, a.symbol,
+                                            read_clock(a.clock), a.bound_ms)
             else:
                 raise SystemExit(f"unknown command {a.cmd}")
     except Fail as e:
