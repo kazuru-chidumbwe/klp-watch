@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: on a host with many threads the agent could keep a CPU busy for as long as a transition was held. It read
+  every thread's `patch_state` on each poll and again in each status round, and one read grows with the thread
+  count: on a 4-vCPU guest 315 ms with 16,000 threads and 1.27 s with 64,000. With `--status-every 1` the agent
+  used 63% and then all of one CPU. The reads are now spaced so they take at most 10% of one CPU, the last read
+  standing in between; the first read of a new transition is never delayed, so blocked tasks are reported as early
+  as before.
 - Releases ship as a tarball: a statically linked x86_64 binary, a man page built from its `--help` texts
   (`scripts/man.sh`), the contrib files and an install guide (`docs/install.md`). `scripts/release.sh` builds it
   reproducibly from a clean tree.

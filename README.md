@@ -231,7 +231,7 @@ Leave it running and load or disable a livepatch in another terminal. Stop it wi
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--poll-ms N` | 1000 | how often sysfs and task states are read |
+| `--poll-ms N` | 1000 | how often sysfs and task states are read (task states at most 10% of one CPU) |
 | `--blocked-after-ms N` | 2000 | report blocking tasks once a transition has run this long |
 | `--stacks` | off | add each blocking task's kernel stack |
 
@@ -281,6 +281,9 @@ Blocking tasks: during a transition the kernel keeps a state for every thread in
 `/proc/<pid>/task/<tid>/patch_state`. A thread blocks the transition while its state is not yet the target (0 while
 patching, 1 while unpatching). klp-watch reads every thread once a transition has run for `--blocked-after-ms`,
 prints a `blocked` line when the set changes, and a final one with an empty list when the transition ends.
+Reading every thread costs about 20 us per thread (1.27 s with 64,000 threads on a 4-vCPU guest), so the reads are
+spaced to take at most 10% of one CPU, and between two reads the last one stands in. The first read of a new
+transition is never delayed.
 `klp_try_complete_transition` events count the kernel's attempts to finish; a growing count with no
 `klp_complete_transition` is a stuck patch.
 
