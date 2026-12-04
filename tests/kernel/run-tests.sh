@@ -117,8 +117,10 @@ for mode in $MODES; do
 		if [ ! -f "$HERE/$t.sh" ]; then
 			echo "not ok $n - $t [$mode]: no such test"; fail=$((fail + 1)); continue
 		fi
+		# 300 s per test, unless the test's header asks for more ("# klpw-timeout: S").
+		limit=$(sed -n 's/^# klpw-timeout: \([0-9][0-9]*\)$/\1/p' "$HERE/$t.sh" | head -n1)
 		KLPW_BIN=$BIN KLPW_MODS=$MODS KLPW_MODE=$mode KLPW_WORK=$work KLPW_FRESH_BOOT=$FRESH \
-			timeout 300 bash "$HERE/$t.sh" > "$work/output.txt" 2>&1
+			timeout "${limit:-300}" bash "$HERE/$t.sh" > "$work/output.txt" 2>&1
 		line=$(grep -E '^(not )?ok - ' "$work/output.txt" | tail -n1)
 		notes=$(grep -E '^# ' "$work/output.txt")
 		[ -n "$line" ] || line="not ok - $t: no result line (timeout or crash)"

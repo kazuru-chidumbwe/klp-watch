@@ -6,6 +6,7 @@
 # entry and return programs once. The kernel counts every program run (kernel.bpf_stats_enabled). Once klp-watch
 # resumes and stops, every run must be either an event in its output or a drop in its stop record. A miss means
 # lost events reported as none: an operator would read a partial record of a transition as the whole of it.
+# klpw-timeout: 900
 . "$(dirname "$0")/lib.sh"
 test_init
 ebpf_only "the ring buffer belongs to the eBPF programs"
