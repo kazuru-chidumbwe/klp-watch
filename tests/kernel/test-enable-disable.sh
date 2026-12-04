@@ -11,6 +11,7 @@ P=test_klp_livepatch
 
 watch_start
 load_lp $P
+watch_saw $P
 # Premise: the patch really runs.
 assert premise-patched grep -q "^$P: this has been live patched" /proc/cmdline
 reconcile enabled

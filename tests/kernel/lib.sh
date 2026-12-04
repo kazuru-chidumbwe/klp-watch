@@ -169,6 +169,14 @@ watch_stop() {
 	[ "$rc" = 0 ] || fail "watch-exit: klp-watch exited $rc ($(tail -c 300 "$KLPW_WORK/watch.stderr"))"
 	tail -n1 "$KLPW_WORK/watch.jsonl" | grep -q '"event":"stop"' || fail "watch-exit: last line is not the stop record"
 }
+# watch_saw PATCH: wait, at most 5 s, until klp-watch has reported PATCH present in sysfs. Call it before changing
+# a patch the test has just loaded: polling sees only states that last longer than one poll interval (100 ms),
+# and on 7.0 a test patch finished its transition in about 1.6 ms and was in sysfs for about 24 ms before the next
+# insmod replaced it. A klp-watch that never reports the patch fails here, at the oracle's own check name.
+watch_saw() {
+	loop_until 5 grep -q "\"event\":\"sysfs\".*\"patch\":\"$1\",\"present\":true" "$KLPW_WORK/watch.jsonl" ||
+		fail "sysfs-seen: klp-watch did not report $1 present within 5 s of its load"
+}
 
 # ---- checks ----
 

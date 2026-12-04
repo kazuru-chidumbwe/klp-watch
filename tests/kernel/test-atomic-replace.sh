@@ -11,6 +11,7 @@ NEW=test_klp_atomic_replace
 
 watch_start
 load_lp $OLD
+watch_saw $OLD
 load_lp $NEW replace=1
 loop_until 30 lp_gone $OLD || fail "setup: $OLD still in sysfs after the replace"
 # Premise: the new patch runs and the old one no longer does.
