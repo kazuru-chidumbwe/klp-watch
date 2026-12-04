@@ -46,7 +46,7 @@ sudo install -m 0644 contrib/logrotate/klp-watch /etc/logrotate.d/klp-watch
 sudo systemctl daemon-reload
 sudo systemctl enable --now klp-watch.service
 systemctl status klp-watch.service
-journalctl -u klp-watch.service -n 20
+sudo journalctl -u klp-watch.service -n 20
 ```
 
 **The status check every minute** (no eBPF, and the unit keeps no capabilities; the result is the unit's state, the journal
