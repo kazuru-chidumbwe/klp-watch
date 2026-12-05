@@ -33,7 +33,7 @@ is not allowed) polls sysfs and `/proc` instead. What each setup sees:
 | | `status` (no root) | `agent --no-ebpf` | `agent` with eBPF |
 | --- | --- | --- | --- |
 | Patches loaded, enabled, in transition | yes | yes | yes |
-| A stalled transition, with its duration | yes | yes | yes |
+| A stalled transition, with its duration | yes, with a writable state file (`state-unwritable` otherwise) | yes | yes |
 | A live patch module left loaded without its patch | yes | yes | yes |
 | The threads holding a transition up, with their kernel stacks | no | yes | yes |
 | A patch that failed to enable (it never appears in sysfs) | no | no | yes |
