@@ -1,0 +1,12 @@
+{
+  "title": "klp-watch",
+  "upload_type": "software",
+  "description": "Monitoring for Linux kernel live patches: whether each patch finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is forced, stalls, or is disabled while its module stays loaded. Licensed MIT OR Apache-2.0.",
+  "creators": [
+    {
+      "name": "Kazuru, Seke",
+      "orcid": "0009-0002-4099-1059"
+    }
+  ],
+  "keywords": ["linux-kernel", "livepatch", "monitoring", "ebpf", "prometheus", "nagios"]
+}

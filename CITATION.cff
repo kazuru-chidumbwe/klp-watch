@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use klp-watch, please cite it using the metadata from this file."
+title: "klp-watch"
+abstract: "Monitoring for Linux kernel live patches: whether each patch finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is forced, stalls, or is disabled while its module stays loaded."
+type: software
+authors:
+  - family-names: Kazuru
+    given-names: Seke
+    email: kazuruuni@gmail.com
+    orcid: "https://orcid.org/0009-0002-4099-1059"
+repository-code: "https://github.com/kazuru-chidumbwe/klp-watch"
+license:
+  - MIT
+  - Apache-2.0
+keywords:
+  - linux-kernel
+  - livepatch
+  - monitoring
+  - ebpf
+  - prometheus
+  - nagios

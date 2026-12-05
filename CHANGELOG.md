@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix: `status` run by a user that cannot write its state file, such as a Nagios account when `/run/klp-watch`
+  does not exist, kept a stalled transition at WARNING for ever, and the reason went only to a debug log line.
+  It now reports `state-unwritable` (WARNING) with a hint and logs a warning. The README and install guide show
+  the tmpfiles.d line that gives such a user the folder at every boot.
+- CITATION.cff and .zenodo.json, so the tool can be cited at a fixed version.
 - Fix: on a host with many threads the agent could keep a CPU busy for as long as a transition was held. It read
   every thread's `patch_state` on each poll and again in each status round, and one read grows with the thread
   count: on a 4-vCPU guest 315 ms with 16,000 threads and 1.27 s with 64,000. With `--status-every 1` the agent
