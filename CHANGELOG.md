@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-05)
 
 - Fix: `status` run by a user that cannot write its state file, such as a Nagios account when `/run/klp-watch`
   does not exist, kept a stalled transition at WARNING for ever, and the reason went only to a debug log line.
@@ -59,7 +59,9 @@
 - `tests/kernel/`: a kernel test suite in the shape of the kernel's own objtool klp tests (`lib.sh`, `run-tests.sh`,
   TAP output, `Bail out!` preflight, declared and probe skips, xfail). An oracle compares klp-watch with the
   kernel's own log and sysfs, never with klp-watch itself; the kernel's livepatch selftest modules are fetched from
-  git.kernel.org for the running kernel and built at test time. Seven scenarios, each run with and without eBPF.
+  git.kernel.org for the running kernel and built at test time. Fourteen tests, one scenario each, run with and
+  without eBPF. Each clock calibration point is the median of three marks, and the TAP header records whether time
+  sync ran, because time sync slews `CLOCK_MONOTONIC` during a run; test guests should run with it off from boot.
   Known gap, recorded by `test-reverse` as an expected failure: where the compiler inlines `klp_start_transition`
   into `klp_reverse_transition`, a kprobe cannot see the start of a reversed transition.
 

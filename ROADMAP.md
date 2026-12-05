@@ -7,14 +7,15 @@ has shipped.
 
 - 0.2.0: `status`, the agent (alerts, Prometheus metrics, webhooks and mail, with or without eBPF), Wazuh rules and a
   Grafana dashboard, on kernels 5.15 to 7.0.
-- `doctor`: what works on this kernel and why not (on `main`, in the next release).
+- 0.3.0: `doctor` (what works on this kernel and why not); one statically linked x86_64 binary with a man page and
+  an install guide; transition durations and transitions by result as metrics; an agent restart keeps the age of
+  a stalled transition; a kernel test suite run on distribution kernels 5.14 to 7.0 in our own KVM guests.
 
 ## Next (to early 2027)
 
-1. **Tests on real kernels in CI.** A kernel test suite run in KVM guests on every push, on distribution kernels
-   from 5.14 to 7.0, and a public compatibility table.
-2. **More metrics.** Transition duration as a histogram, transitions by result, and progress while a transition
-   runs.
+1. **Tests on real kernels in CI.** The kernel test suite run in KVM guests on every push, not only in our lab, and
+   a public compatibility table.
+2. **More metrics.** Progress while a transition runs.
 3. **eBPF probes in C (libbpf, CO-RE).** User space stays in Rust; distributions can then build klp-watch with their
    stable toolchains, and the patch name is read from the kernel's own records.
 4. **Packages.** Launchpad PPA, Fedora COPR, openSUSE OBS and the AUR, then the official archives; man pages;
