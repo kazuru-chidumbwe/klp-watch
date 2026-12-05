@@ -59,6 +59,15 @@ sudo systemctl enable --now klp-watch-status.timer
 systemctl list-timers klp-watch-status.timer
 ```
 
+The unit runs as root and creates `/run/klp-watch` itself. To run the check as another user instead, for example
+from Nagios, give that user a state folder that is created at every boot, or the check reports `state-unwritable`
+and a stalled transition stays a warning:
+
+```bash
+echo 'd /run/klp-watch 0755 nagios nagios -' | sudo tee /etc/tmpfiles.d/klp-watch.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/klp-watch.conf
+```
+
 Both units write metrics to `/var/lib/prometheus/node-exporter/klp-watch.prom` when that folder exists. If
 node_exporter's textfile collector reads another folder, change `--textfile` with `sudo systemctl edit --full` on
 the unit.

@@ -61,7 +61,7 @@ pub struct Patch {
 pub struct Finding {
     pub severity: Severity,
     /// Stable identifier for alert rules: in-transition, transition-stalled, disabled,
-    /// module-without-patch, unreadable.
+    /// module-without-patch, unreadable, state-unwritable.
     pub code: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
@@ -87,6 +87,11 @@ pub fn hint(code: &str) -> &'static str {
              disabled, because its fixes are not in effect."
         }
         "unreadable" => "Check that this user can read /sys/kernel/livepatch.",
+        "state-unwritable" => {
+            "Give this user a writable state file: create its folder at boot (for example the tmpfiles.d line \
+             `d /run/klp-watch 0755 nagios nagios -`), or pass `--state FILE` with a path it can write. \
+             `--no-state` accepts that a stalled transition is only a warning."
+        }
         "enable-failed" => {
             "Check the kernel log (dmesg) for the patch name and the reason; the fixes it carries are not applied."
         }
@@ -242,6 +247,22 @@ pub fn save_state(path: &Path, state: &BTreeMap<String, u64>) -> std::io::Result
     let tmp = path.with_extension("tmp");
     fs::write(&tmp, serde_json::to_string(state).unwrap_or_default())?;
     fs::rename(tmp, path)
+}
+
+/// Adds the finding for a state file that `status` cannot keep. Without it the age of a transition is unknown, so a
+/// stalled transition would stay a warning and never become critical; the finding makes that visible.
+pub fn add_state_unwritable(r: &mut Report, path: &Path, err: &str) {
+    r.findings.push(Finding {
+        severity: Severity::Warning,
+        code: "state-unwritable",
+        hint: hint("state-unwritable"),
+        patch: None,
+        message: format!(
+            "cannot keep the state file {}: {err}; a stalled transition cannot become critical",
+            path.display()
+        ),
+    });
+    r.status = r.status.max(Severity::Warning);
 }
 
 /// Inputs to [`evaluate`] that come from the host.
@@ -822,6 +843,28 @@ mod tests {
         assert_eq!(r.findings[0].code, "module-without-patch");
         assert_eq!(r.findings[0].patch.as_deref(), Some("livepatch_sample"));
         assert!(r.nagios_line().contains("orphan_modules=1"));
+    }
+
+    #[test]
+    fn state_unwritable_is_a_warning_and_never_lowers_the_status() {
+        let mut r = evaluate(inputs(Ok(Some(vec![])), vec![]));
+        assert_eq!(r.status, Severity::Ok);
+        add_state_unwritable(
+            &mut r,
+            Path::new("/run/klp-watch/status-state.json"),
+            "permission denied",
+        );
+        assert_eq!(r.status, Severity::Warning);
+        assert_eq!(r.findings[0].code, "state-unwritable");
+        assert!(
+            r.findings[0]
+                .message
+                .contains("/run/klp-watch/status-state.json")
+        );
+        assert!(!r.findings[0].hint.is_empty());
+        let mut u = evaluate(inputs(Err("permission denied".into()), vec![]));
+        add_state_unwritable(&mut u, Path::new("/x"), "read-only file system");
+        assert_eq!(u.status, Severity::Unknown);
     }
 
     #[test]

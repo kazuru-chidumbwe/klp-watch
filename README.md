@@ -127,11 +127,14 @@ LIVEPATCH WARNING - live patch module livepatch_sample is loaded but has no acti
 | Exit | Meaning |
 | --- | --- |
 | 0 OK | no live patches, or every patch settled |
-| 1 WARNING | a patch is in transition, or a live patch module is loaded with no active patch (disabled or replaced by a cumulative patch, never unloaded) |
+| 1 WARNING | a patch is in transition, or a live patch module is loaded with no active patch (disabled or replaced by a cumulative patch, never unloaded), or the state file cannot be written |
 | 2 CRITICAL | a transition has run longer than `--stall-after` (default 600 s) |
 | 3 UNKNOWN | the state cannot be read, or a wrong argument |
 
 The transition clock is kept between runs in `/run/klp-watch/status-state.json` (`--state FILE`, `--no-state`).
+A user that cannot write it, such as a Nagios account when `/run/klp-watch` does not exist, gets the warning
+`state-unwritable`, because without the clock a stalled transition cannot become critical. Create the folder at boot
+with a tmpfiles.d line such as `d /run/klp-watch 0755 nagios nagios -`, or pass `--state` a path that user can write.
 `--json` prints one JSON object (`"schema": 1`). `--textfile FILE` also writes Prometheus metrics, atomically, for
 the node_exporter textfile collector, including the running kernel (`klp_watch_kernel_info{release}`). Attributes an older kernel does not have (`patched` before 6.1, `replace`
 before 6.11, `stack_order` before 6.14) are absent, never reported as 0.

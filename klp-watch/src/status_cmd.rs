@@ -76,12 +76,15 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let patches = status::read_patches(Path::new("/sys/kernel/livepatch"));
+    let mut state_err: Option<(PathBuf, String)> = None;
     let since = match (&state, &patches) {
         (Some(path), Ok(Some(list))) => {
             let next = status::transition_since(&status::load_state(path), list, now);
-            // Not fatal: without a writable state file a transition is reported as a warning only.
+            // Not fatal, but not silent: without a writable state file a stalled transition cannot become
+            // critical, so the report carries a state-unwritable warning (--no-state turns the clock off on purpose).
             if let Err(e) = status::save_state(path, &next) {
-                log::debug!("state file {}: {e}", path.display());
+                log::warn!("state file {}: {e}", path.display());
+                state_err = Some((path.clone(), e.to_string()));
                 BTreeMap::new()
             } else {
                 next
@@ -89,7 +92,7 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         }
         _ => BTreeMap::new(),
     };
-    let report = status::evaluate(Inputs {
+    let mut report = status::evaluate(Inputs {
         kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
             .unwrap_or_default()
             .trim()
@@ -101,6 +104,9 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         now,
         stall_after,
     });
+    if let Some((path, e)) = &state_err {
+        status::add_state_unwritable(&mut report, path, e);
+    }
     if let Some(path) = &textfile {
         if let Some(dir) = status::missing_textfile_dir(path) {
             // No textfile collector on this host (node_exporter not installed): say so, but the check itself
