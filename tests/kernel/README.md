@@ -84,6 +84,7 @@ a live patch whose target function does not exist, so `klp_enable_patch()` fails
 | `test-probes` | the kernel's kprobe list holds exactly the probes klp-watch reports, live, each at its function's entry, and none once it stops |
 | `test-agent-restart` | the agent killed and started again while a transition it reported as stalled is held: the restarted agent raises `transition-stalled` within 3 s, not after another `--stall-after`, and resolves it when the transition completes |
 | `test-metrics` | the agent's textfile after a patch enabled and disabled, an enable that fails in a pre-patch callback, and a transition held, reversed and released: each counted in `klp_watch_transition_duration_seconds` by target and result (with eBPF) or as ended (without), and the pending-task gauge above 0 only while the transition is held |
+| `test-status-state` | `status` during a transition held past `--stall-after`: as user nobody, who cannot write the default state file, it exits WARNING with `state-unwritable`; as root with a state file the same transition becomes `transition-stalled` (polling mode only) |
 | `test-ring-pressure` | klp-watch is stopped while `klpw_fail` is loaded until its programs ran more often than the ring holds; every run must be an event or a counted drop (eBPF only) |
 
 Each test has 300 s; a test that needs longer says so in its header (`# klpw-timeout: S`). `test-ring-pressure`
