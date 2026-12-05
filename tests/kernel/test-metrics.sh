@@ -36,6 +36,9 @@ load_lp_nowait $P
 sleep 1
 lp_in_transition $P || probe_skip "the transition completed before it could be held"
 loop_until 3 test "$(pending)" -gt 0 || fail "pending: the gauge stayed 0 while the transition was held"
+# Without eBPF the agent times the patching phase from its own polls, so hold it well past the 1 s bucket the check
+# below reads: disabling as soon as the gauge rose left it at 1.0-1.1 s, either side of that bucket.
+sleep 2
 disable_lp_nowait $P
 sleep 1
 set_param $BUSY block_transition 0
