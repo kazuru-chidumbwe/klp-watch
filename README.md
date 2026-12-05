@@ -1,5 +1,7 @@
 # klp-watch
 
+[![ci](https://github.com/kazuru-chidumbwe/klp-watch/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kazuru-chidumbwe/klp-watch/actions/workflows/ci.yml)
+
 klp-watch watches Linux kernel live patches. It tells you which patches are loaded and enabled, whether a patch
 finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is
 forced, stalls, or is disabled while its module stays loaded. It only observes; it never changes a patch.
