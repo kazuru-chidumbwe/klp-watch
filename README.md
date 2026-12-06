@@ -43,7 +43,7 @@ is not allowed) polls sysfs and `/proc` instead. What each setup sees:
 | When each transition step happened | no | to the poll interval | yes, from the kernel's clock |
 
 eBPF adds the events that leave no trace in sysfs, and exact timing without polling. The programs only read
-arguments and return values of nine live patch functions; they never change kernel state, and the kernel verifies
+arguments and return values of nine probes on eight live patch functions; they never change kernel state, and the kernel verifies
 them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
 the first three rows still works there. `klp-watch doctor` says which applies on a host.
 
