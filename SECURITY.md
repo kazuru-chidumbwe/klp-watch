@@ -50,7 +50,7 @@ live-patching list (live-patching@vger.kernel.org) or to the vendor.
 | `klp-watch status` | none | reads `/sys/kernel/livepatch`, `/sys/module` and the kernel taint |
 | `klp-watch doctor` | root to attach the probes | attaches each probe and detaches it again at once |
 | `klp-watch agent --no-ebpf` | root to see every task | polls sysfs and the `patch_state` of tasks |
-| `klp-watch agent` and the trace | root | eBPF programs that read the arguments and return values of nine live patch functions, verified by the kernel before they run |
+| `klp-watch agent` and the trace | root | eBPF programs that read the arguments and return values of nine probes on eight live patch functions, verified by the kernel before they run |
 
 klp-watch only observes: it never enables, disables or changes a live patch. `contrib/systemd/klp-watch.service`
 runs the agent with a capability bounding set. Webhook URLs are read from a file, which the administrator keeps at
