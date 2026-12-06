@@ -3,8 +3,8 @@
 #
 # modules.sh DIR [TAG]: fetch the kernel's livepatch test modules for TAG and build them against the running
 # kernel's headers into DIR. The sources are GPL-2.0 and come from git.kernel.org at test time; none is kept in
-# this repository. One module of our own is built with them: klpw_fail.c (a live patch whose target symbol does
-# not exist). TAG defaults to the running kernel's release series (5.15.0-204-generic -> v5.15), so the
+# this repository. Two modules of our own are built with them: klpw_fail.c (a live patch whose target symbol does
+# not exist) and klpw_slow.c (a live patch whose init waits before it enables its patch). TAG defaults to the running kernel's release series (5.15.0-204-generic -> v5.15), so the
 # modules match the livepatch API of the kernel they load into. Writes DIR/SOURCES (tag, URL, sha256 of every
 # source, and whether it was fetched or taken from the cache) so a run records exactly what it loaded.
 #
@@ -80,8 +80,8 @@ for m in $MODS; do
 	[ -n "$found" ] || { echo "modules.sh: $m.c is not at $TAG (neither the selftests nor lib/livepatch)" >&2; exit 1; }
 	grep -q MODULE_LICENSE "$m.c" || { echo "modules.sh: $m.c is not a module source" >&2; exit 1; }
 done
-cp "$HERE/klpw_fail.c" .
-MODS="$MODS klpw_fail"
+cp "$HERE/klpw_fail.c" "$HERE/klpw_slow.c" .
+MODS="$MODS klpw_fail klpw_slow"
 echo "obj-m := $(for m in $MODS; do printf '%s.o ' "$m"; done)" > Kbuild
 make -s -C "$KDIR" M="$PWD" modules > build.log 2>&1 || { tail -30 build.log >&2; exit 1; }
 
@@ -89,7 +89,7 @@ make -s -C "$KDIR" M="$PWD" modules > build.log 2>&1 || { tail -30 build.log >&2
 for m in $MODS; do
 	[ "$(modinfo -F vermagic "$m.ko" | cut -d' ' -f1)" = "$rel" ] || { echo "modules.sh: $m.ko vermagic" >&2; exit 1; }
 done
-for m in test_klp_livepatch test_klp_atomic_replace test_klp_callbacks_demo klpw_fail; do
+for m in test_klp_livepatch test_klp_atomic_replace test_klp_callbacks_demo klpw_fail klpw_slow; do
 	[ "$(modinfo -F livepatch "$m.ko")" = Y ] || { echo "modules.sh: $m.ko is not a live patch" >&2; exit 1; }
 done
 {

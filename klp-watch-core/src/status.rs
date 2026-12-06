@@ -180,7 +180,11 @@ pub fn read_patches(root: &Path) -> Result<Option<Vec<Patch>>, String> {
     Ok(Some(out))
 }
 
-/// Loaded modules that carry taint K (live patch modules), from `root` (normally `/sys/module`).
+/// Loaded modules that carry taint K (live patch modules), from `root` (normally `/sys/module`). A module still
+/// loading or unloading is left out: its `initstate` reads "coming" or "going". The kernel sets taint K and creates
+/// `/sys/module/<name>` before the module's init runs, and a live patch module creates its patch directory from that
+/// init (klp_enable_patch), so a module caught while "coming" has no patch directory yet without having lost one.
+/// Where `initstate` cannot be read, the module counts as loaded, as before.
 pub fn livepatch_modules(root: &Path) -> Vec<String> {
     subdirs(root)
         .into_iter()
@@ -188,6 +192,11 @@ pub fn livepatch_modules(root: &Path) -> Vec<String> {
             fs::read_to_string(dir.join("taint"))
                 .map(|t| t.contains('K'))
                 .unwrap_or(false)
+        })
+        .filter(|(_, dir)| {
+            fs::read_to_string(dir.join("initstate"))
+                .map(|s| s.trim() == "live")
+                .unwrap_or(true)
         })
         .map(|(name, _)| name)
         .collect()
@@ -843,6 +852,31 @@ mod tests {
         assert_eq!(r.findings[0].code, "module-without-patch");
         assert_eq!(r.findings[0].patch.as_deref(), Some("livepatch_sample"));
         assert!(r.nagios_line().contains("orphan_modules=1"));
+    }
+
+    // Seen on a vendor live patch at boot (Ubuntu 6.8.0-136, 6 Dec 2026): a status round fell between the module
+    // appearing in /sys/module with taint K and its init enabling the patch, and reported module-without-patch for
+    // one round. A module that is still coming or already going is not loaded yet, or no longer.
+    #[test]
+    fn a_module_still_loading_or_unloading_is_not_an_orphan() {
+        let sys = tempfile::tempdir().unwrap();
+        let lp = sys.path().join("livepatch");
+        let modules = sys.path().join("module");
+        fs::create_dir_all(&lp).unwrap();
+        for (name, state) in [
+            ("lp_coming", "coming"),
+            ("lp_going", "going"),
+            ("lp_live", "live"),
+        ] {
+            module(&modules, name, "OEK");
+            fs::write(modules.join(name).join("initstate"), format!("{state}\n")).unwrap();
+        }
+        let mods = livepatch_modules(&modules);
+        assert_eq!(mods, vec!["lp_live"]);
+        let r = evaluate(inputs(read_patches(&lp), mods));
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.findings[0].code, "module-without-patch");
+        assert_eq!(r.findings[0].patch.as_deref(), Some("lp_live"));
     }
 
     #[test]

@@ -65,6 +65,7 @@ lp_settled()  { [ "$(cat "$LP/$1/transition" 2>/dev/null)" = 0 ]; }
 lp_in_transition() { [ "$(cat "$LP/$1/transition" 2>/dev/null)" = 1 ]; }
 mod_loaded()  { [ -d "/sys/module/$1" ]; }
 mod_gone()    { [ ! -e "/sys/module/$1" ]; }
+mod_coming()  { [ "$(cat "/sys/module/$1/initstate" 2>/dev/null)" = coming ]; }
 
 # ---- the kernel's own record ----
 
