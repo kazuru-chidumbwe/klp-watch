@@ -6,7 +6,7 @@ same steps work on Ubuntu, Debian, RHEL and its rebuilds, and SUSE. All commands
 ## 1. Download and check
 
 ```bash
-V=0.3.0
+V=0.3.1
 curl -fLO https://github.com/kazuru-chidumbwe/klp-watch/releases/download/v$V/klp-watch-$V-x86_64-linux.tar.gz
 curl -fLO https://github.com/kazuru-chidumbwe/klp-watch/releases/download/v$V/SHA256SUMS
 sha256sum -c SHA256SUMS

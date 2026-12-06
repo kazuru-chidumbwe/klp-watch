@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.1 (2026-12-06)
+
+- Fix: a status round that ran while a live patch module was still loading reported it as `module-without-patch`
+  for one round. The kernel shows a module in `/sys/module` with taint K before its init runs, and a live patch
+  module creates its patch directory from that init, so for that moment the module has no patch yet without having
+  lost one. It was seen at boot with a vendor live patch on Ubuntu 6.8.0-136, in 1 of 10 boots. A module whose
+  `/sys/module/<name>/initstate` reads `coming` or `going` is no longer counted as loaded; a disabled patch whose
+  module stays loaded is reported as before. New kernel test `test-module-loading`, with a test module of our own,
+  `klpw_slow`, that waits in its init.
+- Kernel tests: three waits (a module's `initstate`, its `refcnt`, and the pending-tasks gauge in `test-metrics`)
+  read their value once and then compared that same value until the timeout. They now read it again on every try.
+
 ## 0.3.0 (2026-12-05)
 
 - Fix: `status` run by a user that cannot write its state file, such as a Nagios account when `/run/klp-watch`
