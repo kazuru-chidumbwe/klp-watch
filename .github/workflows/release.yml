@@ -75,4 +75,4 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes.md" \
             "klp-watch-$V-x86_64-linux.tar.gz" SHA256SUMS \
             "klp-watch_$V-1_amd64.deb" "klp-watch-$V-1.x86_64.rpm" SHA256SUMS-packages \
-            "klp-watch-$V.cdx.json" "klp-watch-$V-ebpf.cdx.json"
+            "klp-watch-$V.cdx.json" "klp-watch-$V-ebpf.cdx.json" SHA256SUMS-sbom

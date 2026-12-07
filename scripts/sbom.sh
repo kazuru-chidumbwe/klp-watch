@@ -6,8 +6,8 @@
 #   klp-watch-VERSION.cdx.json        user space: klp-watch with klp-watch-core, klp-watch-common and their crates
 #   klp-watch-VERSION-ebpf.cdx.json   the eBPF program embedded in it: klp-watch-ebpf and its crates
 # Each lists every dependency, not only the direct ones. The release workflow attaches both to the release and
-# attests them against the tarball. A BOM carries its own timestamp and serial number, so it is not part of the
-# byte-for-byte reproducible set in SHA256SUMS.
+# attests them against the tarball. A BOM may carry a timestamp and a random serial number, so it is never put in the
+# tarball and is not part of the byte-for-byte reproducible set in SHA256SUMS; its checksums go in SHA256SUMS-sbom.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=$(mkdir -p "${1:?usage: sbom.sh OUTDIR}" && cd "$1" && pwd)
@@ -33,3 +33,4 @@ EOF
 }
 take klp-watch "$OUT/klp-watch-$V.cdx.json"
 take klp-watch-ebpf "$OUT/klp-watch-$V-ebpf.cdx.json"
+(cd "$OUT" && sha256sum "klp-watch-$V.cdx.json" "klp-watch-$V-ebpf.cdx.json" > SHA256SUMS-sbom)
