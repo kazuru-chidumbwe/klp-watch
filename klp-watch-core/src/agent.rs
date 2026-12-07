@@ -157,6 +157,21 @@ impl AlertTracker {
     }
 }
 
+/// Every alert the agent can raise, with its severity: the status findings (`status::evaluate`; the agent keeps its
+/// own clock, so it never raises `state-unwritable`, which belongs to `klp-watch status`), the kernel event alerts
+/// (`event_alert`) and `ebpf-unavailable` (klp-watch agent). The agent exports each at 0 from its start, so a
+/// dashboard and `increase()` see the first alert of a kind as a change, not as a new series.
+pub const ALERT_CODES: [(&str, Severity); 8] = [
+    ("in-transition", Severity::Warning),
+    ("transition-stalled", Severity::Critical),
+    ("disabled", Severity::Warning),
+    ("module-without-patch", Severity::Warning),
+    ("unreadable", Severity::Unknown),
+    ("enable-failed", Severity::Critical),
+    ("transition-forced", Severity::Warning),
+    ("ebpf-unavailable", Severity::Warning),
+];
+
 /// Counters the agent exports beside the status metrics. They start at zero when the agent starts, as
 /// Prometheus counters may; rules use `increase()`.
 #[derive(Debug, Default)]
@@ -216,6 +231,16 @@ impl DropCount {
 }
 
 impl Counters {
+    /// Counters for a starting agent: every alert in [`ALERT_CODES`] at 0.
+    pub fn new() -> Self {
+        let mut c = Self::default();
+        for (code, severity) in ALERT_CODES {
+            c.alerts
+                .insert((code.to_string(), severity.label().to_lowercase()), 0);
+        }
+        c
+    }
+
     pub fn count(&mut self, r: &Record) {
         self.transitions.record(r, self.ebpf);
         match r {
@@ -449,6 +474,33 @@ mod tests {
         );
         assert!(text.contains("klp_watch_agent_ebpf 1\n"));
         assert!(c.prometheus("poll").contains("klp_watch_agent_ebpf 0\n"));
+    }
+
+    #[test]
+    fn every_alert_code_starts_at_zero() {
+        let text = Counters::new().prometheus("ebpf");
+        for (code, severity) in ALERT_CODES {
+            let sev = severity.label().to_lowercase();
+            assert!(
+                text.contains(&format!(
+                    "klp_watch_alerts_total{{code=\"{code}\",severity=\"{sev}\"}} 0
+"
+                )),
+                "{code} missing:
+{text}"
+            );
+            // Each code has an operator hint, so a code added to status or the agent without one fails here.
+            assert!(!crate::status::hint(code).is_empty(), "{code} has no hint");
+        }
+        // A raised alert adds to the series that is already there.
+        let mut c = Counters::new();
+        c.count(&event_alert(&klp("klp_enable_patch", Some(-22)), 1).unwrap());
+        let text = c.prometheus("ebpf");
+        assert!(text.contains(
+            "klp_watch_alerts_total{code=\"enable-failed\",severity=\"critical\"} 1
+"
+        ));
+        assert_eq!(text.matches("code=\"enable-failed\"").count(), 1);
     }
 
     /// A failed read of the drop counter is never taken as zero drops: the count keeps its last good value, the

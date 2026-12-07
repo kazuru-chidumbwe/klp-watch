@@ -498,7 +498,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut out = Output {
         priority: o.priority,
         log,
-        counters: Counters::default(),
+        counters: Counters::new(),
         delivery,
     };
 
