@@ -87,6 +87,56 @@ jobs:
           promtool check rules klp-watch.rules.yml
           promtool test rules klp-watch.rules.test.yml
 
+  reproducible:
+    # Two release builds of this commit in two different folders, each from a fresh clone and without a cache,
+    # must give identical SHA256SUMS: no path of the build folder may reach the binary.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
+          components: rust-src
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STABLE }}
+          targets: x86_64-unknown-linux-musl
+      - name: Install bpf-linker, musl-tools and nfpm
+        run: scripts/ci-install-tools.sh
+      - name: Build in two folders and compare
+        run: |
+          for d in "$RUNNER_TEMP/a/klp-watch" "$RUNNER_TEMP/second/build/tree/kw"; do
+            git clone -q --no-local "$GITHUB_WORKSPACE" "$d"
+            (cd "$d" && scripts/release.sh "$d.out")
+          done
+          cat "$RUNNER_TEMP/a/klp-watch.out/SHA256SUMS" "$RUNNER_TEMP/second/build/tree/kw.out/SHA256SUMS"
+          cmp "$RUNNER_TEMP/a/klp-watch.out/SHA256SUMS" "$RUNNER_TEMP/second/build/tree/kw.out/SHA256SUMS"
+
+  coverage:
+    # Line coverage of the unit and property tests (klp-watch-core and klp-watch-common), with cargo-llvm-cov.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STABLE }}
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-llvm-cov ${{ env.CARGO_LLVM_COV_VERSION }}
+        run: cargo install --locked cargo-llvm-cov --version "$CARGO_LLVM_COV_VERSION"
+      - name: Coverage
+        run: |
+          cargo llvm-cov -p klp-watch-core -p klp-watch-common --summary-only | tee "$RUNNER_TEMP/coverage.txt"
+          cargo llvm-cov report -p klp-watch-core -p klp-watch-common --lcov --output-path "$RUNNER_TEMP/lcov.info"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            ${{ runner.temp }}/coverage.txt
+            ${{ runner.temp }}/lcov.info
+
   packages:
     # The release tarball as scripts/release.sh builds it, the .deb and .rpm made from it by scripts/package.sh,
     # and each package installed, run and removed in a fresh container of every distribution the kernel suite

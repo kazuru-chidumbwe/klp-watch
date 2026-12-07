@@ -24,6 +24,15 @@ fn main() -> anyhow::Result<()> {
         ..Default::default()
     };
     let nightly = ebpf_toolchain()?;
+    // The eBPF object's BTF line information names its source files, so a plain build carries this checkout's
+    // absolute path and two builds of one commit in two folders differ. Cargo's trim-paths (unstable, and the eBPF
+    // build runs on the pinned nightly) records paths relative to the package, the registry and the sysroot
+    // instead. aya-build passes its own rustflags but keeps the environment, so the setting goes through it.
+    // SAFETY: the build script has a single thread at this point.
+    unsafe {
+        std::env::set_var("CARGO_UNSTABLE_TRIM_PATHS", "true");
+        std::env::set_var("CARGO_PROFILE_RELEASE_TRIM_PATHS", "all");
+    }
     aya_build::build_ebpf([ebpf_package], Toolchain::Custom(&nightly))
 }
 

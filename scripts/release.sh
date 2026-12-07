@@ -11,7 +11,9 @@
 #   contrib/                         systemd units, logrotate, Prometheus rules, Grafana dashboard, Wazuh rules
 #   doc/install.md, README.md, CHANGELOG.md, LICENSE-*
 #   BUILDINFO                        the commit and the exact compilers and linker that built the binary
-# The archive is reproducible: file times are the last commit's time, owners are root, entries are sorted.
+# The archive is reproducible: file times are the last commit's time, owners are root, entries are sorted, and no
+# path of the build folder reaches the binary, so two builds of one commit in two folders give the same SHA256SUMS
+# (CI checks this on every push, job "reproducible").
 # The script refuses a dirty tree, a CHANGELOG without a section for the version, an install guide for another
 # version, and a binary that is not static or reports another version.
 set -euo pipefail
@@ -25,6 +27,9 @@ N=klp-watch-$V-x86_64-linux
 grep -q "^## $V\( \|$\)" CHANGELOG.md || { echo "release.sh: CHANGELOG.md has no section for $V" >&2; exit 1; }
 grep -q "^V=$V$" docs/install.md || { echo "release.sh: docs/install.md is not for $V" >&2; exit 1; }
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+# No path of this checkout or of the cargo home may reach the binary, so a build in another folder, or by another
+# user, gives the same bytes (the eBPF object gets the same through trim-paths in klp-watch/build.rs).
+export RUSTFLAGS="--remap-path-prefix=$PWD=/klp-watch --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 TOOLS=$(scripts/check-toolchain.sh)
 
 cargo build --release --target "$T"
