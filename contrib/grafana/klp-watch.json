@@ -137,16 +137,16 @@
     },
     {
       "id": 7,
-      "type": "timeseries",
+      "type": "bargauge",
       "title": "Alerts by code",
-      "description": "Alerts raised by klp-watch agent (stalled, forced, failed enable, module left without its patch, and transitions in progress).",
+      "description": "Alerts raised by klp-watch agent in the selected range, by code and severity (stalled, forced, failed enable, module left without its patch, and transitions in progress). A condition that fired once counts 1.",
       "gridPos": { "x": 12, "y": 13, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
-        { "refId": "A", "expr": "sum by (code, severity) (increase(klp_watch_alerts_total{instance=~\"$instance\"}[$__rate_interval]))", "legendFormat": "{{code}} ({{severity}})" }
+        { "refId": "A", "expr": "round(sum by (code, severity) (increase(klp_watch_alerts_total{instance=~\"$instance\"}[$__range])))", "legendFormat": "{{code}} ({{severity}})" }
       ],
-      "fieldConfig": { "defaults": { "custom": { "drawStyle": "bars", "fillOpacity": 60 } }, "overrides": [] },
-      "options": { "legend": { "displayMode": "list", "placement": "bottom" } }
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "orientation": "horizontal", "displayMode": "basic" },
+      "fieldConfig": { "defaults": { "decimals": 0, "min": 0 }, "overrides": [] }
     },
     {
       "id": 8,
@@ -156,7 +156,7 @@
       "gridPos": { "x": 0, "y": 21, "w": 8, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
-        { "refId": "A", "expr": "sum(increase(klp_watch_enable_failures_total{instance=~\"$instance\"}[$__range])) or vector(0)", "legendFormat": "failed enables" }
+        { "refId": "A", "expr": "round(sum(increase(klp_watch_enable_failures_total{instance=~\"$instance\"}[$__range]))) or vector(0)", "legendFormat": "failed enables" }
       ],
       "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none" },
       "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1 } ] } }, "overrides": [] }
@@ -168,7 +168,7 @@
       "gridPos": { "x": 8, "y": 21, "w": 8, "h": 5 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
-        { "refId": "A", "expr": "sum(increase(klp_watch_transitions_forced_total{instance=~\"$instance\"}[$__range])) or vector(0)", "legendFormat": "forced" }
+        { "refId": "A", "expr": "round(sum(increase(klp_watch_transitions_forced_total{instance=~\"$instance\"}[$__range]))) or vector(0)", "legendFormat": "forced" }
       ],
       "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "colorMode": "background", "graphMode": "none" },
       "fieldConfig": { "defaults": { "decimals": 0, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "orange", "value": 1 } ] } }, "overrides": [] }
@@ -194,7 +194,7 @@
       "gridPos": { "x": 0, "y": 26, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [
-        { "refId": "A", "expr": "sum by (target, result) (increase(klp_watch_transition_duration_seconds_count{instance=~\"$instance\"}[$__range]))", "legendFormat": "{{target}} {{result}}" }
+        { "refId": "A", "expr": "round(sum by (target, result) (increase(klp_watch_transition_duration_seconds_count{instance=~\"$instance\"}[$__range])))", "legendFormat": "{{target}} {{result}}" }
       ],
       "options": { "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "orientation": "horizontal", "displayMode": "basic" },
       "fieldConfig": { "defaults": { "decimals": 0, "min": 0 }, "overrides": [] }

@@ -38,9 +38,10 @@ The unit tests read real kernel state, recorded once on a lab guest, so they run
 from a kernel that lays out `/sys/kernel/livepatch` differently (a new attribute, a missing one) keeps `status`
 honest on that kernel. Two kinds exist, both under `klp-watch-core/tests/fixtures/`:
 
-- **A sysfs capture** (`<distribution>-<kernel>-<state>.txt`): every entry under `/sys/kernel/livepatch`, one per
-  line, as `D <mode> <path>` for a folder, `F <mode> <path> = <value>|` for a file, and `F <mode> <path> ! <error>`
-  for a file that cannot be read. With one or more live patches loaded (in a test VM), as root:
+- **A sysfs capture** (`<release>-<kernel>-<state>.txt`, the release by its code name, as in
+  `trixie-6.12-B.txt`): every entry under `/sys/kernel/livepatch`, one per line, as `D <mode> <path>` for a
+  folder, `F <mode> <path> = <value>|` for a file, and `F <mode> <path> ! <error>` for a file that cannot be read.
+  With one or more live patches loaded (in a test VM), as root:
 
   ```bash
   find /sys/kernel/livepatch -mindepth 1 | sort | while read -r p; do
@@ -48,7 +49,7 @@ honest on that kernel. Two kinds exist, both under `klp-watch-core/tests/fixture
     if [ -d "$p" ]; then echo "D $m $p"
     elif v=$(cat "$p" 2>&1); then echo "F $m $p = $(printf %s "$v" | tr '\n' '|')|"
     else echo "F $m $p ! ${v##*: }"; fi
-  done > debian-13-6.12-B.txt
+  done > trixie-6.12-B.txt
   ```
 
   Then add a test in `klp-watch-core/src/status.rs` next to `kernel_6_12_mid_transition`, which loads its capture

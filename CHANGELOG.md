@@ -37,6 +37,10 @@
   kinds, fields and alert codes, and command-line options; any rename or removal is announced a minor release ahead.
 - CONTRIBUTING.md says how to contribute a kernel result (the kernel suite on a new kernel) and a kernel fixture
   (a sysfs capture or an agent run) for the unit tests.
+- Dashboard: "Alerts by code" is a bar gauge of the alerts raised in the selected range, so one alert reads 1;
+  as a time series of increase() over overlapping windows it drew one alert as several bars about 1.1 high. The
+  counts of failed enables, forced transitions and transitions by result are rounded the same way, so a stat
+  turns red at its first event.
 - New kernel tests for conditions that must not break klp-watch: notification endpoints that hang
   (`test-notify-hang`), no readable kernel BTF (`test-no-btf`), tasks that exit while they are read
   (`test-task-churn`), and patches that come and go while sysfs is read (`test-sysfs-churn`).
