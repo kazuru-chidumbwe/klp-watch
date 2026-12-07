@@ -12,6 +12,9 @@
   `scripts/toolchain.env` (Rust 1.100.1, nightly-2026-11-28 for the eBPF object, bpf-linker 0.13.0). The tarball
   carries a `BUILDINFO` file naming the commit and the exact compilers. Two builds of one commit in two different
   folders give identical files; CI checks this on every push.
+- The kernel suite runs in GitHub's checks, in KVM guests made from the distributions' cloud images
+  (`scripts/kvm-guest.sh`, `scripts/kernel-tests-kvm.sh`): Ubuntu 24.04 and five tests on every push, all seven
+  guests and every test nightly and on tags.
 - Each release file has a GitHub build provenance attestation (`gh attestation verify`), and the release has
   CycloneDX SBOMs for user space and for the eBPF program, attested against the tarball.
 - The agent exports every alert code at 0 from its start, so the first alert of a kind shows in `increase()` and

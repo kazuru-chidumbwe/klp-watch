@@ -349,8 +349,7 @@ interface, so klp-watch does not see Ksplice updates.
 ## Not yet
 
 - The patch name inside kernel events (today it comes from the `sysfs` and `blocked` lines).
-- A kernel test matrix in CI, eBPF probes in C (CO-RE) so distributions can build with their
-  stable toolchains, and packages.
+- eBPF probes in C (CO-RE), so distributions can build with their stable toolchains.
 
 The order of the work is in [`ROADMAP.md`](ROADMAP.md). To report a bug or a kernel result, or to send a change, see
 [`CONTRIBUTING.md`](CONTRIBUTING.md); security problems go through [`SECURITY.md`](SECURITY.md).

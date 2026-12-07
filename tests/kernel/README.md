@@ -9,6 +9,16 @@ sudo tests/kernel/run-tests.sh                 # both modes, every test
 sudo tests/kernel/run-tests.sh --mode ebpf test-blocked
 ```
 
+Without a test VM of your own, `scripts/kernel-tests-kvm.sh` makes one with KVM from a distribution's cloud image
+(`scripts/kvm-guest.sh list` names the seven) and runs the suite in it:
+
+```bash
+scripts/kernel-tests-kvm.sh noble ./klp-watch out/ --mode both test-blocked
+```
+
+CI does the same with the release binary: on every push, Ubuntu 24.04 and five tests; every night and on tags, all
+seven guests and every test.
+
 The output is TAP version 13, one line per test and mode, ending with the totals:
 
 ```text
