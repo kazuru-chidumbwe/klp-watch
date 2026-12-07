@@ -253,6 +253,40 @@ pub fn resume_clock(
     }
 }
 
+/// How recently the agent must have saved its clock for `status` to use it ([`with_agent_clock`]). The agent saves
+/// it every status round (15 s by default), so an older file is from an agent that stopped or runs rarely.
+pub const AGENT_CLOCK_MAX_AGE: u64 = 120;
+
+/// The transition clock `status` keeps, with the agent's where the agent has a start for the same patch. With eBPF the
+/// agent dates a transition from the kernel's start of it, and it polls every second, while `status` runs every few
+/// minutes and dates a transition from the first run that saw it; the earlier of the two is kept. The agent's clock
+/// is used only if it was saved at most [`AGENT_CLOCK_MAX_AGE`] seconds ago (`agent_saved_at`), so a stopped agent's
+/// entry for an earlier transition of the same patch cannot date a new one, and only for patches in transition now
+/// (the keys of `own`).
+pub fn with_agent_clock(
+    own: BTreeMap<String, u64>,
+    agent: &BTreeMap<String, u64>,
+    agent_saved_at: Option<u64>,
+    now: u64,
+) -> BTreeMap<String, u64> {
+    let fresh = matches!(agent_saved_at, Some(t) if t <= now + 5 && now.saturating_sub(t) <= AGENT_CLOCK_MAX_AGE);
+    own.into_iter()
+        .map(|(patch, since)| {
+            let agent_since = agent.get(&patch).copied().filter(|a| fresh && *a <= now);
+            (patch, agent_since.map_or(since, |a| a.min(since)))
+        })
+        .collect()
+}
+
+/// When a state file was last written, in seconds since the epoch; None if it cannot be read.
+pub fn saved_at(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+}
+
 /// The transition clock kept between runs (a small JSON object, patch name to seconds). A missing or
 /// unreadable file is an empty clock.
 pub fn load_state(path: &Path) -> BTreeMap<String, u64> {
@@ -683,6 +717,49 @@ mod tests {
         assert!(resume_clock(saved.clone(), None, 1510, 600).is_empty());
         // A save stamped in the future (clock stepped back) is not trusted.
         assert!(resume_clock(saved, Some(1600), 1510, 600).is_empty());
+    }
+
+    #[test]
+    fn status_takes_the_agents_earlier_start_only_from_a_fresh_clock() {
+        let own: BTreeMap<String, u64> = [("p".to_string(), 1300), ("q".to_string(), 1300)].into();
+        let agent: BTreeMap<String, u64> =
+            [("p".to_string(), 1000), ("old".to_string(), 500)].into();
+        // Fresh: the agent's earlier start for p; q has none from the agent; a patch not in transition is not added.
+        let got = with_agent_clock(own.clone(), &agent, Some(1290), 1300);
+        assert_eq!(
+            got,
+            [("p".to_string(), 1000), ("q".to_string(), 1300)].into()
+        );
+        // At the limit, still used; past it, or with no save time, not.
+        assert_eq!(
+            with_agent_clock(own.clone(), &agent, Some(1300 - AGENT_CLOCK_MAX_AGE), 1300)["p"],
+            1000
+        );
+        assert_eq!(
+            with_agent_clock(own.clone(), &agent, Some(1299 - AGENT_CLOCK_MAX_AGE), 1300),
+            own
+        );
+        assert_eq!(with_agent_clock(own.clone(), &agent, None, 1300), own);
+        // A later start from the agent, or one in the future, does not move the clock.
+        let late: BTreeMap<String, u64> = [("p".to_string(), 1350)].into();
+        assert_eq!(with_agent_clock(own.clone(), &late, Some(1300), 1300), own);
+        let own_early: BTreeMap<String, u64> = [("p".to_string(), 900)].into();
+        assert_eq!(
+            with_agent_clock(own_early.clone(), &agent, Some(1300), 1300),
+            own_early
+        );
+        // A save stamped well in the future (clock stepped back) is not trusted.
+        assert_eq!(with_agent_clock(own.clone(), &agent, Some(1400), 1300), own);
+        // saved_at reads the file's time.
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("agent-state.json");
+        assert_eq!(saved_at(&path), None);
+        save_state(&path, &agent).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert!(saved_at(&path).is_some_and(|t| t.abs_diff(now) <= 5));
     }
 
     #[test]

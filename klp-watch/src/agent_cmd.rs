@@ -355,14 +355,12 @@ struct Clock {
 impl Clock {
     fn resume(path: Option<PathBuf>, stall_after: u64) -> Self {
         let since = match &path {
-            Some(p) => {
-                let saved_at = std::fs::metadata(p)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs());
-                status::resume_clock(status::load_state(p), saved_at, now_secs(), stall_after)
-            }
+            Some(p) => status::resume_clock(
+                status::load_state(p),
+                status::saved_at(p),
+                now_secs(),
+                stall_after,
+            ),
             None => BTreeMap::new(),
         };
         Self {

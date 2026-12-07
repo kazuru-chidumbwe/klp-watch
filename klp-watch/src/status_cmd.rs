@@ -13,7 +13,7 @@ pub const USAGE: &str = "\
 klp-watch status: report live patch state once and exit (no root, no eBPF).
 
 Usage: klp-watch status [--json | --nagios] [--stall-after SECS] [--state FILE | --no-state]
-                        [--textfile FILE]
+                        [--agent-state FILE] [--textfile FILE]
 
   --json             one JSON object (schema 1) instead of text
   --nagios           one line with performance data, for Nagios, Icinga or Zabbix checks
@@ -21,6 +21,8 @@ Usage: klp-watch status [--json | --nagios] [--stall-after SECS] [--state FILE |
   --state FILE       where the transition clock is kept between runs
                      (default /run/klp-watch/status-state.json; without it a transition is only a WARNING)
   --no-state         keep no clock
+  --agent-state FILE the agent's clock, read to date a transition from the agent's earlier start of it when the
+                     agent saved it in the last 120 s (default /run/klp-watch/agent-state.json)
   --textfile FILE    also write Prometheus metrics to FILE (atomically), for the node_exporter textfile
                      collector, e.g. /var/lib/prometheus/node-exporter/klp-watch.prom
 
@@ -36,6 +38,7 @@ enum Format {
 pub fn run(args: &[String]) -> anyhow::Result<i32> {
     let mut format = Format::Text;
     let mut state = Some(PathBuf::from("/run/klp-watch/status-state.json"));
+    let mut agent_state = PathBuf::from("/run/klp-watch/agent-state.json");
     let mut stall_after = 600u64;
     let mut textfile: Option<PathBuf> = None;
     let mut it = args.iter();
@@ -49,6 +52,12 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
                     it.next()
                         .ok_or_else(|| anyhow!("--textfile needs a file"))?,
                 ))
+            }
+            "--agent-state" => {
+                agent_state = PathBuf::from(
+                    it.next()
+                        .ok_or_else(|| anyhow!("--agent-state needs a file"))?,
+                )
             }
             "--state" => {
                 state = Some(PathBuf::from(
@@ -79,7 +88,13 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
     let mut state_err: Option<(PathBuf, String)> = None;
     let since = match (&state, &patches) {
         (Some(path), Ok(Some(list))) => {
-            let next = status::transition_since(&status::load_state(path), list, now);
+            // A running agent may know an earlier start: with eBPF, the kernel's own.
+            let next = status::with_agent_clock(
+                status::transition_since(&status::load_state(path), list, now),
+                &status::load_state(&agent_state),
+                status::saved_at(&agent_state),
+                now,
+            );
             // Not fatal, but not silent: without a writable state file a stalled transition cannot become
             // critical, so the report carries a state-unwritable warning (--no-state turns the clock off on purpose).
             if let Err(e) = status::save_state(path, &next) {

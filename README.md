@@ -143,6 +143,9 @@ The transition clock is kept between runs in `/run/klp-watch/status-state.json` 
 A user that cannot write it, such as a Nagios account when `/run/klp-watch` does not exist, gets the warning
 `state-unwritable`, because without the clock a stalled transition cannot become critical. Create the folder at boot
 with a tmpfiles.d line such as `d /run/klp-watch 0755 nagios nagios -`, or pass `--state` a path that user can write.
+When the agent runs on the same host and saved its clock in the last 120 s (`/run/klp-watch/agent-state.json`,
+`--agent-state FILE`), `status` dates a transition from the earlier of the two starts, so a check run every few
+minutes reports the age the agent sees, which with eBPF counts from the kernel's start of the transition.
 `--json` prints one JSON object (`"schema": 1`). `--textfile FILE` also writes Prometheus metrics, atomically, for
 the node_exporter textfile collector, including the running kernel (`klp_watch_kernel_info{release}`). Attributes an older kernel does not have (`patched` before 6.1, `replace`
 before 6.11, `stack_order` before 6.14) are absent, never reported as 0.
