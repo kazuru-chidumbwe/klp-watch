@@ -1,0 +1,47 @@
+name: release-packages
+
+# When a release is published, build the .deb and .rpm from the release's own tarball (the tested build), check
+# them in every distribution of the kernel suite, and attach them to the release with their checksums.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+env:
+  NFPM_VERSION: 2.49.0
+  NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - name: Install nfpm ${{ env.NFPM_VERSION }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/nfpm.tar.gz" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "${NFPM_SHA256}  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin" && tar -C "$HOME/.local/bin" -xzf "$RUNNER_TEMP/nfpm.tar.gz" nfpm
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Download and verify the release tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" --pattern '*-x86_64-linux.tar.gz' --pattern SHA256SUMS --dir dist
+          (cd dist && sha256sum -c SHA256SUMS)
+      - run: scripts/package.sh dist/klp-watch-*-x86_64-linux.tar.gz dist
+      - name: Install, run and remove in six distributions
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: scripts/check-packages.sh dist "${TAG#v}"
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.deb dist/*.rpm dist/SHA256SUMS-packages

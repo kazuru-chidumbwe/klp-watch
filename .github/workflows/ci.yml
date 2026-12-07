@@ -77,5 +77,50 @@ jobs:
           promtool check rules klp-watch.rules.yml
           promtool test rules klp-watch.rules.test.yml
 
+  packages:
+    # The release tarball as scripts/release.sh builds it, the .deb and .rpm made from it by scripts/package.sh,
+    # and each package installed, run and removed in a fresh container of every distribution the kernel suite
+    # covers (scripts/check-packages.sh).
+    runs-on: ubuntu-24.04
+    env:
+      NFPM_VERSION: 2.49.0
+      NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install bpf-linker ${{ env.BPF_LINKER_VERSION }} and musl-tools
+        run: |
+          sudo apt-get install -y -qq musl-tools
+          curl -sSfL "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
+            | tar --zstd -x -C "$RUNNER_TEMP"
+          install -m 0755 "$(find "$RUNNER_TEMP" -type f -name bpf-linker | head -1)" "$HOME/.cargo/bin/bpf-linker"
+      - name: Install nfpm ${{ env.NFPM_VERSION }}
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/nfpm.tar.gz" \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "${NFPM_SHA256}  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
+          tar -C "$HOME/.cargo/bin" -xzf "$RUNNER_TEMP/nfpm.tar.gz" nfpm
+          nfpm --version
+      # Outside the work tree: release.sh refuses a tree with untracked files.
+      - run: scripts/release.sh "$RUNNER_TEMP/dist"
+      - run: scripts/package.sh "$RUNNER_TEMP"/dist/klp-watch-*-x86_64-linux.tar.gz "$RUNNER_TEMP/dist"
+      - name: Install, run and remove in six distributions
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"$/\1/p' klp-watch/Cargo.toml | head -1)
+          scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: klp-watch-packages
+          path: |
+            ${{ runner.temp }}/dist/*.deb
+            ${{ runner.temp }}/dist/*.rpm
+            ${{ runner.temp }}/dist/SHA256SUMS*
+
 # The kernel smoke tests (scripts/smoke.sh, scripts/smoke-blocked.sh) load modules and need root,
 # so they run on a test VM, not on GitHub's runners.

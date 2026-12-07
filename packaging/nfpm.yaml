@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# The .deb and .rpm packages, built by scripts/package.sh from the files of the release tarball, so a package holds
+# exactly the binary that was released and tested. ${KLPW_VERSION} and ${KLPW_ROOT} come from package.sh.
+name: klp-watch
+arch: amd64
+platform: linux
+version: ${KLPW_VERSION}
+release: 1
+section: admin
+priority: optional
+maintainer: Seke Kazuru <kazuruuni@gmail.com>
+vendor: klp-watch
+homepage: https://github.com/kazuru-chidumbwe/klp-watch
+license: MIT OR Apache-2.0 (user space); MIT OR GPL-2.0 (eBPF program)
+description: |-
+  Runtime monitor for Linux kernel live patch transitions.
+  klp-watch records when each live patch transition starts, which tasks hold it and where they sleep, and whether
+  it completes, stalls, is forced, reversed or cancelled, or fails to enable. It runs as a root-free status check,
+  an alerting agent with Prometheus metrics, or an event trace, with or without eBPF.
+
+contents:
+  - src: ${KLPW_ROOT}/bin/klp-watch
+    dst: /usr/bin/klp-watch
+    file_info: {mode: 0755}
+  - src: ${KLPW_ROOT}/share/man/man1/klp-watch.1
+    dst: /usr/share/man/man1/klp-watch.1
+    file_info: {mode: 0644}
+  # Units go to the vendor unit folder; nothing is enabled at install (see postinstall.sh).
+  - src: ${KLPW_ROOT}/contrib/systemd/klp-watch.service
+    dst: /usr/lib/systemd/system/klp-watch.service
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/contrib/systemd/klp-watch-status.service
+    dst: /usr/lib/systemd/system/klp-watch-status.service
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/contrib/systemd/klp-watch-status.timer
+    dst: /usr/lib/systemd/system/klp-watch-status.timer
+    file_info: {mode: 0644}
+  # The notification drop-in is an example: installed under /usr/lib/systemd/system/klp-watch.service.d it would
+  # take effect at once, so it goes with the other examples.
+  - src: ${KLPW_ROOT}/contrib/systemd/klp-watch.service.d/notify.conf
+    dst: /usr/share/klp-watch/systemd/notify.conf
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/contrib/logrotate/klp-watch
+    dst: /etc/logrotate.d/klp-watch
+    type: config|noreplace
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/contrib/prometheus/
+    dst: /usr/share/klp-watch/prometheus/
+  - src: ${KLPW_ROOT}/contrib/grafana/
+    dst: /usr/share/klp-watch/grafana/
+  - src: ${KLPW_ROOT}/contrib/wazuh/
+    dst: /usr/share/klp-watch/wazuh/
+  - src: ${KLPW_ROOT}/README.md
+    dst: /usr/share/doc/klp-watch/README.md
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/CHANGELOG.md
+    dst: /usr/share/doc/klp-watch/CHANGELOG.md
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/doc/install.md
+    dst: /usr/share/doc/klp-watch/install.md
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/LICENSE-MIT
+    dst: /usr/share/doc/klp-watch/LICENSE-MIT
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/LICENSE-APACHE
+    dst: /usr/share/doc/klp-watch/LICENSE-APACHE
+    file_info: {mode: 0644}
+  - src: ${KLPW_ROOT}/LICENSE-GPL2
+    dst: /usr/share/doc/klp-watch/LICENSE-GPL2
+    file_info: {mode: 0644}
+
+scripts:
+  postinstall: ${KLPW_PKG}/postinstall.sh
+  preremove: ${KLPW_PKG}/preremove.sh
+  postremove: ${KLPW_PKG}/postremove.sh
