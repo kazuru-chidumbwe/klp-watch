@@ -22,9 +22,13 @@ tar -C "$S" -xzf "$TAR"
 [ -x "$S/$N/bin/klp-watch" ] || { echo "package.sh: $TAR has no bin/klp-watch" >&2; exit 1; }
 # The release script stamps every entry with the release commit's time; reuse it for the packages.
 SOURCE_DATE_EPOCH=$(stat -c %Y "$S/$N/bin/klp-watch")
-export SOURCE_DATE_EPOCH KLPW_VERSION=$V KLPW_ROOT=$S/$N KLPW_PKG=$PKG
+export SOURCE_DATE_EPOCH
+# nfpm does not expand variables in file paths, so the placeholders are filled in a copy of the config.
+sed -e "s|\${KLPW_VERSION}|$V|g" -e "s|\${KLPW_ROOT}|$S/$N|g" -e "s|\${KLPW_PKG}|$PKG|g" \
+	"$PKG/nfpm.yaml" > "$S/nfpm.yaml"
+! grep -q '\${KLPW_' "$S/nfpm.yaml" || { echo "package.sh: unfilled placeholder in nfpm.yaml" >&2; exit 1; }
 
-"$NFPM" package --config "$PKG/nfpm.yaml" --packager deb --target "$OUT/klp-watch_${V}-1_amd64.deb"
-"$NFPM" package --config "$PKG/nfpm.yaml" --packager rpm --target "$OUT/klp-watch-${V}-1.x86_64.rpm"
+"$NFPM" package --config "$S/nfpm.yaml" --packager deb --target "$OUT/klp-watch_${V}-1_amd64.deb"
+"$NFPM" package --config "$S/nfpm.yaml" --packager rpm --target "$OUT/klp-watch-${V}-1.x86_64.rpm"
 (cd "$OUT" && sha256sum "klp-watch_${V}-1_amd64.deb" "klp-watch-${V}-1.x86_64.rpm" > SHA256SUMS-packages &&
 	cat SHA256SUMS-packages)

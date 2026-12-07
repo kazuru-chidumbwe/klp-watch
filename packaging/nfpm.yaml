@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # The .deb and .rpm packages, built by scripts/package.sh from the files of the release tarball, so a package holds
-# exactly the binary that was released and tested. ${KLPW_VERSION} and ${KLPW_ROOT} come from package.sh.
+# exactly the binary that was released and tested. package.sh fills ${KLPW_VERSION}, ${KLPW_ROOT} and ${KLPW_PKG}
+# in a copy of this file, because nfpm does not expand variables in file paths.
 name: klp-watch
 arch: amd64
 platform: linux
