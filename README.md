@@ -204,7 +204,8 @@ generic https://alerts.example.org/klp-watch
 `--mail-to ADDR` mails it through `sendmail -t`. Webhook URLs carry secrets, so they are read from a file, never
 passed on a command line and never logged; under systemd the drop-in
 `contrib/systemd/klp-watch.service.d/notify.conf` hands the file to the agent with `LoadCredential=`.
-Delivery uses the system's `curl` and `sendmail`, off the main loop. `--notify-min warning|critical`,
+Delivery uses the system's `curl` and `sendmail`, off the main loop; a webhook is given up after 15 s and a
+sendmail run is stopped after 30 s, so an endpoint that hangs never holds the agent up or leaves a process behind. `--notify-min warning|critical`,
 `--notify-cooldown` (default 600 s for repeated events) and `--notify-max-per-hour` (default 30) keep it quiet. A
 resolution is sent when its alert was sent. A message as Slack receives it:
 

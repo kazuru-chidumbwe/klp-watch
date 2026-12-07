@@ -46,7 +46,8 @@ Usage: klp-watch agent [--status-every SECS] [--stall-after SECS] [--textfile FI
   --no-ebpf            poll sysfs only
   --no-priority        no <N> journald priority prefix on stdout lines
 
-Notifications (sent with curl and sendmail, off the main loop):
+Notifications (sent with curl and sendmail, off the main loop; a webhook is given up after 15 s, a sendmail
+run after 30 s):
   --webhook-file FILE  targets, one per line: `generic URL`, `slack URL` or `teams URL` (a bare URL is generic).
                        URLs carry secrets, so they are read from a file and never logged; under systemd use
                        LoadCredential= and pass ${CREDENTIALS_DIRECTORY}/webhooks
@@ -213,7 +214,15 @@ fn post(curl: &Path, url: &str, body: &str) -> Result<(), String> {
     }
 }
 
+/// How long one sendmail run may take. A sendmail that hangs (a stuck relay, a full queue) is killed after this, so
+/// a notification thread never outlives it and no sendmail process is left behind.
+const MAIL_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn mail(sendmail: &Path, message: &str) -> Result<(), String> {
+    mail_within(sendmail, message, MAIL_TIMEOUT)
+}
+
+fn mail_within(sendmail: &Path, message: &str, timeout: Duration) -> Result<(), String> {
     let mut child = std::process::Command::new(sendmail)
         .arg("-t")
         .stdin(std::process::Stdio::piped())
@@ -221,13 +230,31 @@ fn mail(sendmail: &Path, message: &str) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("run {}: {e}", sendmail.display()))?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(message.as_bytes())
-            .map_err(|e| format!("write to sendmail: {e}"))?;
+        if let Err(e) = stdin.write_all(message.as_bytes()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("write to sendmail: {e}"));
+        }
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("wait for sendmail: {e}"))?;
+    // stdin is closed here (dropped above), so sendmail has the whole message; now wait for it, at most `timeout`.
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "sendmail did not finish within {} s; stopped",
+                    timeout.as_secs()
+                ));
+            }
+            Err(e) => return Err(format!("wait for sendmail: {e}")),
+        }
+    };
     if status.success() {
         Ok(())
     } else {
@@ -663,4 +690,62 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         malformed,
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// A fake sendmail in its own directory: reads the message, writes its pid to `pid`, then runs `tail`.
+    fn fake_sendmail(name: &str, tail: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("klpw-mail-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("sendmail");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh
+echo $$ > {}
+cat > /dev/null
+{tail}
+",
+                dir.join("pid").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (dir, script)
+    }
+
+    /// A sendmail that never exits is killed at the time limit, and the send fails with a message saying so.
+    #[test]
+    fn hung_sendmail_is_stopped() {
+        let (dir, script) = fake_sendmail("hung", "exec sleep 60");
+        let start = std::time::Instant::now();
+        let e = mail_within(&script, "To: x
+
+body
+", Duration::from_secs(1)).unwrap_err();
+        assert!(e.contains("did not finish within 1 s"), "{e}");
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        // Killed and reaped: its pid is gone (exec keeps the shell's pid for sleep).
+        let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
+        assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn sendmail_exit_status() {
+        let (ok_dir, ok) = fake_sendmail("ok", "exit 0");
+        assert_eq!(mail_within(&ok, "x", Duration::from_secs(5)), Ok(()));
+        let (bad_dir, bad) = fake_sendmail("bad", "exit 75");
+        assert_eq!(
+            mail_within(&bad, "x", Duration::from_secs(5)),
+            Err("sendmail exit 75".to_string())
+        );
+        std::fs::remove_dir_all(&ok_dir).unwrap();
+        std::fs::remove_dir_all(&bad_dir).unwrap();
+    }
 }

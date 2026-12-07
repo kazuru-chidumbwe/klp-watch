@@ -23,10 +23,8 @@ impl PatchState {
 
 pub type Snapshot = BTreeMap<String, PatchState>;
 
-fn read_trim(p: &Path) -> String {
-    fs::read_to_string(p)
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+fn read_trim(p: &Path) -> Option<String> {
+    fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
 /// Read every patch under `root` (normally /sys/kernel/livepatch). None if the directory is
@@ -39,11 +37,19 @@ pub fn read(root: &Path) -> Option<Snapshot> {
         if !p.is_dir() {
             continue;
         }
+        // A patch removed while it is being read has lost its attributes. It is left out of this reading, so the
+        // next one reports it gone, instead of this one reporting it with empty attributes.
+        let (Some(enabled), Some(transition)) = (
+            read_trim(&p.join("enabled")),
+            read_trim(&p.join("transition")),
+        ) else {
+            continue;
+        };
         out.insert(
             entry.file_name().to_string_lossy().into_owned(),
             PatchState {
-                enabled: read_trim(&p.join("enabled")),
-                transition: read_trim(&p.join("transition")),
+                enabled,
+                transition,
             },
         );
     }
@@ -118,6 +124,21 @@ mod tests {
             diff(&after, &gone),
             vec![("livepatch_sample".to_string(), None)]
         );
+    }
+
+    #[test]
+    fn patch_removed_mid_read_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        patch(dir.path(), "steady", "1", "0");
+        // The directory is still listed, but its attributes are gone (removed between the listing and the read).
+        fs::create_dir(dir.path().join("going")).unwrap();
+        let s = read(dir.path()).unwrap();
+        assert_eq!(s.keys().collect::<Vec<_>>(), vec!["steady"]);
+        // Only one attribute left: also left out, never reported with an empty value.
+        fs::write(dir.path().join("going").join("enabled"), "1\n").unwrap();
+        let s = read(dir.path()).unwrap();
+        assert!(!s.contains_key("going"));
+        assert!(s.values().all(|p| !p.enabled.is_empty() && !p.transition.is_empty()));
     }
 
     #[test]

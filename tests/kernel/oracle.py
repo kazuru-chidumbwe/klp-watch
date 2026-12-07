@@ -394,8 +394,10 @@ def check_transitions(kmsg, watch, mode, truth, clock=(), bound_ms=BOUND_MS):
     return notes
 
 
-def check_blocked(kmsg, watch, mode, patch, function):
-    """klp-watch named the task the kernel kept finding on `function`, and nothing the kernel never named."""
+def check_blocked(kmsg, watch, mode, patch, function, kernel_holds=True):
+    """klp-watch named the task the kernel kept finding on `function`, and nothing the kernel never named. With
+    kernel_holds False the test has kept klp-watch from attaching its hold probes (no BTF), so every reason must be
+    inferred, as on a kernel without them."""
     kernel = {}
     for _, _, _, msg in kmsg:
         m = SWITCH_LINE.match(msg)
@@ -414,7 +416,8 @@ def check_blocked(kmsg, watch, mode, patch, function):
         raise Fail("blocked-identity", f"kernel's holders {sorted(holders)} not among klp-watch's {sorted(tids)}")
     if not reports[-1]["tasks"] == []:
         raise Fail("blocked-released", "no final blocked record with an empty task list after the release")
-    notes = check_holds(kmsg, named, mode, holders, function, kernel_has(HOLD_FUNCTION) if mode == "ebpf" else False)
+    kernel_source = kernel_holds and mode == "ebpf" and kernel_has(HOLD_FUNCTION)
+    notes = check_holds(kmsg, named, mode, holders, function, kernel_source)
     # A task klp-watch saw unswitched may switch on its own (on return to user space) before the kernel's next
     # attempt, so the kernel never names it: reported, not failed.
     stray = sorted(tids - set(kernel))
@@ -1099,6 +1102,8 @@ def main():
     ap.add_argument("--endbr")
     ap.add_argument("--runs", type=int)
     ap.add_argument("--ring-bytes", type=int)
+    ap.add_argument("--no-kernel-holds", action="store_true",
+                    help="blocked: the hold probes were kept from attaching, so every reason must be inferred")
     a = ap.parse_args()
     if a.cmd == "kmsg-dump":
         for seq, usec, prio, msg in kmsg_dump(a.after):
@@ -1138,7 +1143,7 @@ def main():
             if a.cmd == "transitions":
                 notes = check_transitions(kmsg, watch, a.mode, read_sysfs() or {}, read_clock(a.clock), a.bound_ms)
             elif a.cmd == "blocked":
-                notes = check_blocked(kmsg, watch, a.mode, a.patch, a.function)
+                notes = check_blocked(kmsg, watch, a.mode, a.patch, a.function, not a.no_kernel_holds)
             elif a.cmd == "quiet":
                 notes = check_quiet(kmsg, watch, a.mode)
             elif a.cmd == "enable-failed":

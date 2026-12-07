@@ -168,10 +168,17 @@ pub fn read_patches(root: &Path) -> Result<Option<Vec<Patch>>, String> {
                 functions: subdirs(&odir).len(),
             })
             .collect();
+        let (enabled, transition) = (flag(&dir.join("enabled")), flag(&dir.join("transition")));
+        // A patch removed while it is being read has lost its attributes (the kernel creates and removes them with
+        // the directory). It is left out, so the report never shows a patch that is gone with unknown attributes.
+        let gone = !(dir.join("enabled").exists() && dir.join("transition").exists());
+        if (enabled.is_none() || transition.is_none()) && gone {
+            continue;
+        }
         out.push(Patch {
             name,
-            enabled: flag(&dir.join("enabled")),
-            transition: flag(&dir.join("transition")),
+            enabled,
+            transition,
             replace: flag(&dir.join("replace")),
             stack_order: number(&dir.join("stack_order")),
             objects,
@@ -845,6 +852,23 @@ mod tests {
             r.nagios_line()
                 .starts_with("LIVEPATCH OK - no live patches loaded")
         );
+    }
+
+    #[test]
+    fn patch_removed_mid_read_is_left_out() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), TRIXIE_B);
+        let before = read_patches(d.path()).unwrap().unwrap().len();
+        // Listed, but its attributes are already gone.
+        fs::create_dir(d.path().join("going")).unwrap();
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        assert_eq!(patches.len(), before);
+        assert!(patches.iter().all(|p| p.name != "going"));
+        // One attribute read, the other already gone: also left out.
+        fs::write(d.path().join("going").join("enabled"), "1
+").unwrap();
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        assert!(patches.iter().all(|p| p.name != "going"));
     }
 
     #[test]

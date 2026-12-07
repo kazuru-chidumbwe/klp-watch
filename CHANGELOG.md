@@ -25,6 +25,13 @@
 - The kernel's reason a task holds a transition is no longer dropped when it came before klp-watch first saw the
   transition. When klp-watch starts in the middle of a held transition, the `blocked` line is printed once more as
   soon as the kernel's reason arrives.
+- A sendmail that hangs is stopped after 30 s, so a stuck mail relay never leaves a process behind (webhooks were
+  already given up after 15 s).
+- A patch removed while sysfs was being read is left out of that reading, in the agent and in `status`, instead of
+  being reported for one round with its state unknown.
+- New kernel tests for conditions that must not break klp-watch: notification endpoints that hang
+  (`test-notify-hang`), no readable kernel BTF (`test-no-btf`), tasks that exit while they are read
+  (`test-task-churn`), and patches that come and go while sysfs is read (`test-sysfs-churn`).
 
 ## 0.3.1 (2026-12-06)
 
