@@ -42,6 +42,12 @@ cargo_metadata = { workspace = true }
 # features.
 klp-watch-ebpf = { path = "../klp-watch-ebpf" }
 
+# The build-dependency above is used by cargo, not by build.rs: aya-build 0.2.0 watches the eBPF crate's binaries
+# itself and relies on this entry for changes to its library and dependencies. Removing it would leave a stale eBPF
+# object after an eBPF-only edit, so cargo's unused-dependency lint is allowed for this crate.
+[lints.cargo]
+unused_dependencies = "allow"
+
 [[bin]]
 name = "klp-watch"
 path = "src/main.rs"

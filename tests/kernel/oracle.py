@@ -462,6 +462,19 @@ def check_holds(kmsg, named, mode, holders, function, kernel_source):
     if kernel_source and not any(t["hold"]["source"] == "kernel" for t in exact):
         raise Fail("hold-reason", f"no report gave the kernel's reason (sleeping in {function}) for "
                                   f"{sorted(holders)}: {[t['hold'] for t in on_fn]}")
+    if kernel_source:
+        # klp-watch started during a transition infers a reason until the kernel's next attempt on the task. For a
+        # task the kernel logged, a later report must carry the kernel's reason. A task the kernel never logged
+        # switched on its own first, so nothing can confirm it.
+        last = {}
+        for i, r in enumerate(named):
+            for t in r["tasks"]:
+                last.setdefault(t["tid"], {})[t["hold"]["source"]] = i
+        unconfirmed = sorted(tid for tid, s in last.items()
+                             if tid in verdicts and "inferred" in s and s.get("kernel", -1) < s["inferred"])
+        if unconfirmed:
+            raise Fail("hold-confirmed", f"tasks {unconfirmed}: an inferred reason no later report confirmed "
+                                         f"with the kernel's")
     by_source = {}
     for t in tasks:
         by_source[t["hold"]["source"]] = by_source.get(t["hold"]["source"], 0) + 1
@@ -852,6 +865,18 @@ def k2_cases():
                holds([task(40, "sleeping_in", fn, "inferred")]), "hold-reason"),
               ("holds: no hold", holds([{"tid": 40, "pid": 40, "comm": "k"}]), "hold-shape"),
               ("holds: unknown reason word", holds([task(40, "stuck")]), "hold-shape")]
+
+    # Started during the transition: one report per list, in order.
+    def series(*reports):
+        return lambda: check_holds(hk, [{"event": "blocked", "patch": p, "tasks": ts} for ts in reports], "ebpf",
+                                   {40}, fn, True)
+    inf = task(40, "unknown", source="inferred")
+    ker = task(40, "sleeping_in", fn)
+    cases += [("holds: inferred, then the kernel's", series([inf], [ker]), None),
+              ("holds: kernel's, inferred, kernel's again", series([ker], [inf], [ker]), None),
+              ("holds: inferred after the kernel's, never confirmed", series([ker], [inf]), "hold-confirmed"),
+              ("holds: inferred for a task the kernel never logged",
+               series([ker, task(41, "unknown", source="inferred")]), None)]
     return cases
 
 
