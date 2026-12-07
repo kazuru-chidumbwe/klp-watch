@@ -280,7 +280,7 @@ released:
 | `probe` | once per probe | `function`, `program`, `on_return`, `attached`, `error` if it failed |
 | `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch` |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
-| `blocked` | the tasks holding up a transition changed | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |
+| `blocked` | the tasks holding up a transition changed, or the kernel's reason arrived for one | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |
 | `alert` | agent only: a condition fired or resolved, or a kernel event that is an alert by itself | `severity`, `code`, `patch`, `message`, `state` (`firing`, `resolved`, `event`) |
 | `stop` | last line | `events`, `drops` (events lost because the ring buffer was full), `drops_unknown` (only when true: the last read of the drop counter failed, so `drops` is a lower bound), `malformed` |
 
@@ -292,7 +292,9 @@ line printed with a `klp_complete_transition` event can still show the old state
 Blocking tasks: during a transition the kernel keeps a state for every thread in
 `/proc/<pid>/task/<tid>/patch_state`. A thread blocks the transition while its state is not yet the target (0 while
 patching, 1 while unpatching). klp-watch reads every thread once a transition has run for `--blocked-after-ms`,
-prints a `blocked` line when the set changes, and a final one with an empty list when the transition ends.
+prints a `blocked` line when the set changes, and a final one with an empty list when the transition ends. With
+eBPF, a task whose reason in the last line was inferred is printed once more when the kernel's own reason for it
+arrives, which happens when klp-watch starts in the middle of a held transition.
 Each task carries `hold`, why it holds the transition: `reason` is `running`, `sleeping_in` (with `function`, a
 function the transition changes), `unreliable_stack` or `unknown`, and `source` says where the reason came from.
 With eBPF it is `kernel`: two probes on `klp_check_and_switch_task` keep the kernel's verdict from its last try to

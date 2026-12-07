@@ -17,6 +17,9 @@
 - The agent exports every alert code at 0 from its start, so the first alert of a kind shows in `increase()` and
   on the dashboard's "Alerts by code".
 - With eBPF, the agent dates a transition from the kernel's start of it, not from its own first sight of it.
+- The kernel's reason a task holds a transition is no longer dropped when it came before klp-watch first saw the
+  transition. When klp-watch starts in the middle of a held transition, the `blocked` line is printed once more as
+  soon as the kernel's reason arrives.
 
 ## 0.3.1 (2026-12-06)
 

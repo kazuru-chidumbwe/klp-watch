@@ -331,7 +331,7 @@ impl PacedScan {
 }
 
 /// What the tracker wants printed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub patch: String,
     pub target_state: i64,
@@ -420,6 +420,93 @@ impl BlockTracker {
             transition_ms: elapsed / 1_000_000,
             tasks,
         })
+    }
+
+    /// How long the running transition has run, as the tracker counts it; None when none runs.
+    pub fn elapsed_ms(&self, now_ns: u64) -> Option<u64> {
+        self.current
+            .as_ref()
+            .map(|(_, _, since)| now_ns.saturating_sub(*since) / 1_000_000)
+    }
+}
+
+/// Repeats a blocked report once the kernel's reason arrives for a task it gave an inferred reason. The kernel
+/// tries each unswitched task about once a second, so a report made soon after klp-watch attached (started in the
+/// middle of a transition) can come before the kernel's first verdict it can read; without this the report would
+/// keep the inferred reason until the set of tasks changed. A task gets the kernel's reason at most once, so a
+/// transition adds at most one record per listed task, and usually one in all.
+#[derive(Debug, Default)]
+pub struct HoldRefresh {
+    last: Option<Report>,
+}
+
+fn has_inferred(r: &Report) -> bool {
+    r.tasks.iter().any(|t| {
+        matches!(
+            t.hold,
+            Some(Hold {
+                source: HoldSource::Inferred,
+                ..
+            })
+        )
+    })
+}
+
+impl HoldRefresh {
+    /// Note a report that was printed.
+    pub fn reported(&mut self, r: &Report) {
+        self.last = (!r.tasks.is_empty() && has_inferred(r)).then(|| r.clone());
+    }
+
+    /// Call on a poll that printed no report. `transition` is the patch in transition and its target state, if
+    /// any; `apply` gives tasks the kernel's reason where there is one (`apply_kernel_holds` with the window of the
+    /// running transition). Returns the last report again, with `transition_ms` now, when a task it gave an inferred
+    /// reason now has the kernel's.
+    pub fn refresh(
+        &mut self,
+        transition: Option<(&str, i64)>,
+        transition_ms: u64,
+        apply: impl FnOnce(&mut [Task]) -> usize,
+    ) -> Option<Report> {
+        let last = self.last.as_ref()?;
+        if transition != Some((last.patch.as_str(), last.target_state)) {
+            self.last = None;
+            return None;
+        }
+        let mut tasks = last.tasks.clone();
+        let was: Vec<bool> = tasks
+            .iter()
+            .map(|t| {
+                matches!(
+                    t.hold,
+                    Some(Hold {
+                        source: HoldSource::Inferred,
+                        ..
+                    })
+                )
+            })
+            .collect();
+        apply(&mut tasks);
+        let gained = tasks.iter().zip(&was).any(|(t, w)| {
+            *w && matches!(
+                t.hold,
+                Some(Hold {
+                    source: HoldSource::Kernel,
+                    ..
+                })
+            )
+        });
+        if !gained {
+            return None;
+        }
+        let r = Report {
+            patch: last.patch.clone(),
+            target_state: last.target_state,
+            transition_ms,
+            tasks,
+        };
+        self.reported(&r);
+        Some(r)
     }
 }
 
@@ -519,6 +606,63 @@ mod tests {
             holds_since(51_221 * ms, 600, Some(60_000 * ms)),
             50_621 * ms
         );
+    }
+
+    /// klp-watch started in the middle of a held transition: its report came before the kernel's first readable
+    /// verdict, so the task had an inferred reason; the verdict that follows is reported once, and only once.
+    #[test]
+    fn a_kernel_reason_after_the_report_is_reported_once() {
+        let mut task = Task {
+            pid: 470,
+            tid: 470,
+            run_state: "I".into(),
+            wchan: "0".into(),
+            ..Default::default()
+        };
+        task.hold = Some(Hold {
+            reason: HoldReason::Unknown,
+            function: None,
+            source: HoldSource::Inferred,
+        });
+        let rep = Report {
+            patch: "p".into(),
+            target_state: 1,
+            transition_ms: 600,
+            tasks: vec![task],
+        };
+        let mut r = HoldRefresh::default();
+        r.reported(&rep);
+        let verdict = |ts: u64| {
+            move |tasks: &mut [Task]| {
+                apply_kernel_holds(tasks, 0, |_| Some(entry(ts, -98, "busymod_work_func")))
+            }
+        };
+        let none = |_: &mut [Task]| 0;
+        // No verdict yet: nothing.
+        assert_eq!(r.refresh(Some(("p", 1)), 700, none), None);
+        // The verdict arrives: the report again, with the kernel's reason.
+        let again = r.refresh(Some(("p", 1)), 1_400, verdict(1)).unwrap();
+        assert_eq!(again.transition_ms, 1_400);
+        let h = again.tasks[0].hold.clone().unwrap();
+        assert_eq!(
+            (h.reason, h.function.as_deref(), h.source),
+            (
+                HoldReason::SleepingIn,
+                Some("busymod_work_func"),
+                HoldSource::Kernel
+            )
+        );
+        // Later verdicts add nothing: the task already has the kernel's reason.
+        assert_eq!(r.refresh(Some(("p", 1)), 2_400, verdict(2)), None);
+        // Another transition, or none, forgets the report.
+        let mut r = HoldRefresh::default();
+        r.reported(&rep);
+        assert_eq!(r.refresh(Some(("q", 1)), 700, verdict(1)), None);
+        assert_eq!(r.refresh(Some(("p", 1)), 800, verdict(1)), None);
+        // A report with every reason from the kernel, or with no tasks, is not watched.
+        let mut r = HoldRefresh::default();
+        r.reported(&again);
+        assert_eq!(r.refresh(Some(("p", 1)), 2_400, verdict(3)), None);
     }
 
     #[test]

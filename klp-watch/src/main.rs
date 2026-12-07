@@ -345,6 +345,7 @@ async fn main() -> anyhow::Result<()> {
     let mut sigterm = signal(SignalKind::terminate())?;
     let mut tick = tokio::time::interval(Duration::from_millis(opts.poll_ms));
     let mut tracker = BlockTracker::new(opts.blocked_after_ms * 1_000_000);
+    let mut refresh = tasks::HoldRefresh::default();
     let (mut events, mut malformed) = (0u64, 0u64);
 
     loop {
@@ -366,12 +367,23 @@ async fn main() -> anyhow::Result<()> {
                     .map(|(name, s)| (name.as_str(), s.target_state()));
                 let stacks = opts.stacks;
                 let now = clock::monotonic_ns();
-                if let Some(mut rep) = tracker.poll(now, transition, || tasks::scan(Path::new(PROC), stacks)) {
-                    let since =
-                        tasks::holds_since(now, rep.transition_ms, Some(kernel.borrow().kernel_window_ns()));
-                    tracer.kernel_holds(&mut rep.tasks, since);
-                    let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
-                    tasks::explain(&mut rep.tasks, &rep.patch, &patched);
+                let report = match tracker.poll(now, transition, || tasks::scan(Path::new(PROC), stacks)) {
+                    Some(mut rep) => {
+                        let since =
+                            tasks::holds_since(now, rep.transition_ms, Some(kernel.borrow().kernel_window_ns()));
+                        tracer.kernel_holds(&mut rep.tasks, since);
+                        let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
+                        tasks::explain(&mut rep.tasks, &rep.patch, &patched);
+                        refresh.reported(&rep);
+                        Some(rep)
+                    }
+                    // The kernel's reason for a task the last report gave an inferred one.
+                    None => tracker.elapsed_ms(now).and_then(|ms| {
+                        let since = tasks::holds_since(now, ms, Some(kernel.borrow().kernel_window_ns()));
+                        refresh.refresh(transition, ms, |t| tracer.kernel_holds(t, since))
+                    }),
+                };
+                if let Some(rep) = report {
                     out(&Record::Blocked {
                         wall_ns: wall_now(),
                         patch: rep.patch,

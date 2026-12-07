@@ -564,6 +564,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut status_tick = tokio::time::interval(Duration::from_secs(o.status_every));
     status_tick.tick().await; // the first round already ran
     let mut blocked = BlockTracker::new(o.blocked_after_ms * 1_000_000);
+    let mut refresh = tasks::HoldRefresh::default();
     let (mut events, mut malformed) = (0u64, 0u64);
 
     loop {
@@ -594,17 +595,28 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                     None => Vec::new(),
                 };
                 let now = clock::monotonic_ns();
-                if let Some(mut rep) = blocked.poll(now, transition, scan) {
-                    if let Some(t) = tracer.as_ref() {
-                        let since = tasks::holds_since(
-                            now,
-                            rep.transition_ms,
-                            Some(out.counters.transitions.kernel_window_ns()),
-                        );
-                        t.kernel_holds(&mut rep.tasks, since);
+                let window = out.counters.transitions.kernel_window_ns();
+                let report = match blocked.poll(now, transition, scan) {
+                    Some(mut rep) => {
+                        if let Some(t) = tracer.as_ref() {
+                            let since = tasks::holds_since(now, rep.transition_ms, Some(window));
+                            t.kernel_holds(&mut rep.tasks, since);
+                        }
+                        let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
+                        tasks::explain(&mut rep.tasks, &rep.patch, &patched);
+                        refresh.reported(&rep);
+                        Some(rep)
                     }
-                    let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
-                    tasks::explain(&mut rep.tasks, &rep.patch, &patched);
+                    // The kernel's reason for a task the last report gave an inferred one.
+                    None => match (tracer.as_ref(), blocked.elapsed_ms(now)) {
+                        (Some(t), Some(ms)) => {
+                            let since = tasks::holds_since(now, ms, Some(window));
+                            refresh.refresh(transition, ms, |tasks| t.kernel_holds(tasks, since))
+                        }
+                        _ => None,
+                    },
+                };
+                if let Some(rep) = report {
                     out.emit(&Record::Blocked {
                         wall_ns: wall_now(),
                         patch: rep.patch,
