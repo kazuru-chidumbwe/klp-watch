@@ -205,9 +205,11 @@ generic https://alerts.example.org/klp-watch
 passed on a command line and never logged; under systemd the drop-in
 `contrib/systemd/klp-watch.service.d/notify.conf` hands the file to the agent with `LoadCredential=`.
 Delivery uses the system's `curl` and `sendmail`, off the main loop; a webhook is given up after 15 s and a
-sendmail run is stopped after 30 s, so an endpoint that hangs never holds the agent up or leaves a process behind. `--notify-min warning|critical`,
-`--notify-cooldown` (default 600 s for repeated events) and `--notify-max-per-hour` (default 30) keep it quiet. A
-resolution is sent when its alert was sent. A message as Slack receives it:
+sendmail run is stopped after 30 s, so an endpoint that hangs never holds the agent up or leaves a process behind.
+`--notify-min warning|critical`, `--notify-cooldown` (default 600 s for repeated events) and
+`--notify-max-per-hour` (default 30) keep it quiet. A resolution is sent when its alert was sent.
+`klp-watch agent --notify-test` with the same targets sends one test message to each and exits 0 only when every
+target accepted it (docs/install.md, step 6). A message as Slack receives it:
 
 ```text
 [CRITICAL] host1: a live patch failed to enable: klp_enable_patch returned -22

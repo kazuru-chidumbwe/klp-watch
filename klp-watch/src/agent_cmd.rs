@@ -57,6 +57,9 @@ run after 30 s):
   --notify-min LEVEL   warning or critical (default warning)
   --notify-cooldown S  a repeated event of the same kind is sent again only after S seconds (default 600)
   --notify-max-per-hour N  cap on notifications an hour (default 30); the next one says how many were held back
+  --notify-test        send one test message to every webhook and mail target, then exit: 0 when every target
+                       accepted it, 1 when any did not (each result on its own line, never the URL); no eBPF, no
+                       live patch needed
 
 Every line is one JSON object. Alerts are lines with \"event\":\"alert\" and a state of firing, resolved or event.
 Stop with SIGTERM.";
@@ -77,6 +80,7 @@ struct Options {
     sendmail: PathBuf,
     curl: PathBuf,
     policy: Policy,
+    notify_test: bool,
 }
 
 fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
@@ -96,6 +100,7 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
         sendmail: PathBuf::from("/usr/sbin/sendmail"),
         curl: PathBuf::from("curl"),
         policy: Policy::default(),
+        notify_test: false,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -135,6 +140,7 @@ fn parse(args: &[String]) -> anyhow::Result<Option<Options>> {
             "--notify-max-per-hour" => {
                 o.policy.max_per_hour = u32::try_from(number(a, value(a)?)?).unwrap_or(u32::MAX)
             }
+            "--notify-test" => o.notify_test = true,
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(None);
@@ -498,6 +504,65 @@ fn status_round(
     }
 }
 
+fn host_name() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// The message `--notify-test` sends: an event of its own code, at severity OK, so no receiver mistakes it for an
+/// alert about a patch.
+fn test_message() -> notify::Send {
+    notify::Send {
+        alert: NotifyAlert {
+            severity: Severity::Ok,
+            code: "notify-test".to_string(),
+            patch: None,
+            message: "klp-watch test notification; no action needed".to_string(),
+            state: AlertState::Event,
+            wall_ns: wall_now(),
+            hint: None,
+        },
+        suppressed_before: 0,
+    }
+}
+
+/// `--notify-test`: send the test message to every target, one after the other (each bounded: 15 s for a webhook,
+/// 30 s for sendmail), print one line per target, and fail when any target did not accept it.
+fn notify_test(o: &Options, targets: &[Target]) -> anyhow::Result<()> {
+    if targets.is_empty() && o.mail_to.is_empty() {
+        return Err(anyhow!(
+            "--notify-test: no targets; give --webhook-file FILE, --mail-to ADDR or both"
+        ));
+    }
+    let (s, host) = (test_message(), host_name());
+    let mut results = Vec::new();
+    for (i, t) in targets.iter().enumerate() {
+        let label = format!("{} target {}", t.kind(), i + 1);
+        results.push((label, post(&o.curl, t.url(), &notify::webhook_body(t, &s, &host))));
+    }
+    if !o.mail_to.is_empty() {
+        let label = format!("mail to {}", o.mail_to.join(", "));
+        results.push((label, mail(&o.sendmail, &notify::mail_message(&o.mail_to, &s, &host))));
+    }
+    let failed = results.iter().filter(|(_, r)| r.is_err()).count();
+    for (label, r) in &results {
+        match r {
+            Ok(()) => println!("notify-test: {label}: sent"),
+            Err(e) => println!("notify-test: {label}: failed: {e}"),
+        }
+    }
+    if failed > 0 {
+        return Err(anyhow!(
+            "{failed} of {} notification target(s) did not accept the test message",
+            results.len()
+        ));
+    }
+    println!("notify-test: every target ({}) accepted the test message", results.len());
+    Ok(())
+}
+
 pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let Some(o) = parse(args)? else {
         return Ok(());
@@ -513,16 +578,16 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         .map_err(|e| anyhow!("{}: {e}", p.display()))?,
         None => Vec::new(),
     };
+    if o.notify_test {
+        return notify_test(&o, &targets);
+    }
     let delivery = (!targets.is_empty() || !o.mail_to.is_empty()).then(|| Delivery {
         notifier: Notifier::new(o.policy.clone()),
         targets,
         mail_to: o.mail_to.clone(),
         sendmail: o.sendmail.clone(),
         curl: o.curl.clone(),
-        host: std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .unwrap_or_default()
-            .trim()
-            .to_string(),
+        host: host_name(),
     });
     let mut out = Output {
         priority: o.priority,
@@ -706,11 +771,7 @@ mod tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh
-echo $$ > {}
-cat > /dev/null
-{tail}
-",
+                "#!/bin/sh\necho $$ > {}\ncat > /dev/null\n{tail}\n",
                 dir.join("pid").display()
             ),
         )
@@ -734,6 +795,58 @@ body
         let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
         assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn options(args: &[&str]) -> Options {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        parse(&args).unwrap().unwrap()
+    }
+
+    #[test]
+    fn notify_test_reports_each_target() {
+        let (ok_dir, ok) = fake_sendmail("nt-ok", "exit 0");
+        let (bad_dir, bad) = fake_sendmail("nt-bad", "exit 22");
+        let hook = [Target::Slack("https://hooks.example.invalid/secret".into())];
+        let (ok, bad) = (ok.to_str().unwrap(), bad.to_str().unwrap());
+        // Every target accepts: Ok.
+        let o = options(&[
+            "--notify-test",
+            "--curl",
+            ok,
+            "--sendmail",
+            ok,
+            "--mail-to",
+            "a@example.invalid",
+        ]);
+        assert!(o.notify_test);
+        assert!(notify_test(&o, &hook).is_ok());
+        // The webhook fails (curl exit 22), the mail goes: one of two failed.
+        let o = options(&[
+            "--notify-test",
+            "--curl",
+            bad,
+            "--sendmail",
+            ok,
+            "--mail-to",
+            "a@example.invalid",
+        ]);
+        let e = notify_test(&o, &hook).unwrap_err().to_string();
+        assert!(e.starts_with("1 of 2 notification target(s)"), "{e}");
+        assert!(!e.contains("secret"), "{e}");
+        // No target at all is an error, not a silent pass.
+        let o = options(&["--notify-test"]);
+        assert!(notify_test(&o, &[]).unwrap_err().to_string().contains("no targets"));
+        std::fs::remove_dir_all(&ok_dir).unwrap();
+        std::fs::remove_dir_all(&bad_dir).unwrap();
+    }
+
+    #[test]
+    fn test_message_is_not_an_alert_about_a_patch() {
+        let s = test_message();
+        assert_eq!(s.alert.code, "notify-test");
+        assert_eq!(s.alert.severity, Severity::Ok);
+        assert_eq!(s.alert.patch, None);
+        assert!(s.alert.headline("h").starts_with("[OK] h: klp-watch test notification"));
     }
 
     #[test]

@@ -11,10 +11,55 @@ Please include:
 - the output of `klp-watch doctor` (or `klp-watch doctor --json`);
 - the command you ran, what it printed, and what you expected.
 
-## Reporting a kernel result
+## Contributing a kernel result
 
-A kernel where klp-watch works, or does not, is useful even without a fix. Open an issue with the kernel version,
-the distribution and the `klp-watch doctor` output. Tested kernels are listed in [`docs/results.md`](docs/results.md).
+A kernel where klp-watch works, or does not, is useful even without a fix. Tested kernels are listed in
+[`docs/results.md`](docs/results.md). The smallest report is an issue with `uname -r`, the distribution and the
+output of `klp-watch doctor --json`.
+
+The most useful report is the kernel suite on that kernel. It loads live patch modules, so run it in a throwaway
+virtual machine with the kernel's headers installed, never on a host you care about:
+
+```bash
+cargo build --release
+sudo tests/kernel/run-tests.sh --keep --results /var/tmp/klpw-results 2>&1 | tee kernel-suite.tap
+```
+
+`tests/kernel/modules.sh` fetches the kernel's own livepatch test modules from git.kernel.org for your kernel's
+release series and builds them; [`tests/kernel/README.md`](tests/kernel/README.md) says what each test checks and
+why time sync should be off. Open an issue with `kernel-suite.tap` (its last line is the summary), the `SOURCES`
+file of the modules it built, `klp-watch doctor --json`, and the distribution. A failing test is a result too: say
+which, and attach its folder under `/var/tmp/klpw-results/<mode>/<test>`, which holds the kernel log and
+klp-watch's output for that test (`--keep` keeps the folders of passing tests as well).
+
+## Contributing a kernel fixture
+
+The unit tests read real kernel state, recorded once on a lab guest, so they run anywhere without root. A fixture
+from a kernel that lays out `/sys/kernel/livepatch` differently (a new attribute, a missing one) keeps `status`
+honest on that kernel. Two kinds exist, both under `klp-watch-core/tests/fixtures/`:
+
+- **A sysfs capture** (`<distribution>-<kernel>-<state>.txt`): every entry under `/sys/kernel/livepatch`, one per
+  line, as `D <mode> <path>` for a folder, `F <mode> <path> = <value>|` for a file, and `F <mode> <path> ! <error>`
+  for a file that cannot be read. With one or more live patches loaded (in a test VM), as root:
+
+  ```bash
+  find /sys/kernel/livepatch -mindepth 1 | sort | while read -r p; do
+    m=$(stat -c %a "$p")
+    if [ -d "$p" ]; then echo "D $m $p"
+    elif v=$(cat "$p" 2>&1); then echo "F $m $p = $(printf %s "$v" | tr '\n' '|')|"
+    else echo "F $m $p ! ${v##*: }"; fi
+  done > debian-13-6.12-B.txt
+  ```
+
+  Then add a test in `klp-watch-core/src/status.rs` next to `kernel_6_12_mid_transition`, which loads its capture
+  with `from_capture`, and assert what `status` must report for that state.
+- **An agent run** (`agent-<distribution>/`): the JSON log, the agent's standard output and its metrics file from
+  `scripts/check-agent.sh` on a fresh boot (`events.jsonl`, `stdout.txt`, `kw.prom`). Add a `Run` to
+  `klp-watch-core/tests/replay.rs`; the replay test feeds the logged kernel events through the code again and
+  checks that it decides what the agent printed and exported.
+
+Name the kernel and distribution in the pull request, and say how the state was reached (which modules were
+loaded and what was held).
 
 ## Building
 

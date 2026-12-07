@@ -15,6 +15,20 @@ has shipped.
   same files from any build folder, build provenance attestations and CycloneDX SBOMs; the kernel suite in KVM
   guests in CI (one guest per push, all seven nightly and on tags).
 
+## What stays stable
+
+From 0.4.0, the parts other tools read keep their names and meaning from one release to the next:
+
+- **Exit statuses** of `status` (0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN) and of `doctor`.
+- **Metric names and label names**, as the README lists them.
+- **JSON lines**: each `event` kind and each field it carries, and the alert `code` values.
+- **Command-line options**.
+
+A release may add metrics, labels, fields, event kinds, alert codes and options, so a consumer must ignore what it
+does not know. Renaming or removing any of the above is announced in the CHANGELOG at least one minor release
+before it happens, and the old form is kept until then. Messages, hints and the human-readable output of `status`
+and `doctor` are for people and may change in any release.
+
 ## Next (to early 2027)
 
 1. **A public compatibility table.** The nightly kernel suite's results per distribution kernel, published.

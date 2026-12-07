@@ -29,6 +29,14 @@
   already given up after 15 s).
 - A patch removed while sysfs was being read is left out of that reading, in the agent and in `status`, instead of
   being reported for one round with its state unknown.
+- `klp-watch agent --notify-test` sends one test message to every webhook and mail target and exits 0 only when
+  each accepted it, so notifications can be checked before the first real alert.
+- docs/install.md covers the .deb and .rpm as well as the tarball, and ends with a checklist of what a working setup
+  shows: doctor, the running agent, the metrics, the Prometheus rules, a test notification and Wazuh.
+- ROADMAP.md says what stays stable from this release on: exit statuses, metric and label names, JSON event
+  kinds, fields and alert codes, and command-line options; any rename or removal is announced a minor release ahead.
+- CONTRIBUTING.md says how to contribute a kernel result (the kernel suite on a new kernel) and a kernel fixture
+  (a sysfs capture or an agent run) for the unit tests.
 - New kernel tests for conditions that must not break klp-watch: notification endpoints that hang
   (`test-notify-hang`), no readable kernel BTF (`test-no-btf`), tasks that exit while they are read
   (`test-task-churn`), and patches that come and go while sysfs is read (`test-sysfs-churn`).

@@ -865,8 +865,7 @@ mod tests {
         assert_eq!(patches.len(), before);
         assert!(patches.iter().all(|p| p.name != "going"));
         // One attribute read, the other already gone: also left out.
-        fs::write(d.path().join("going").join("enabled"), "1
-").unwrap();
+        fs::write(d.path().join("going").join("enabled"), "1\n").unwrap();
         let patches = read_patches(d.path()).unwrap().unwrap();
         assert!(patches.iter().all(|p| p.name != "going"));
     }

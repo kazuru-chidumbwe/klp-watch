@@ -4,7 +4,8 @@
 # Notification endpoints that hang: a webhook that accepts the connection and never answers, and a sendmail that
 # never exits. The agent must raise and resolve transition-stalled on time while both sends hang, give the webhook up
 # after 15 s and stop sendmail after 30 s, logging each failure without the webhook's URL, and leave no child process
-# behind. A miss means a broken mail relay or chat endpoint silences every later alert, or piles up processes.
+# behind; `--notify-test` must report the hung webhook as failed and exit 1. A miss means a broken mail relay or
+# chat endpoint silences every later alert, or piles up processes.
 . "$(dirname "$0")/lib.sh"
 test_init
 command -v curl > /dev/null || probe_skip "no curl on this guest"
@@ -40,6 +41,15 @@ cat > /dev/null
 exec sleep 120
 EOF
 chmod 755 "$KLPW_WORK/sendmail"
+
+# --notify-test against the same targets: the webhook is given up at 15 s, the command exits 1 and says which target
+# failed, without its URL.
+NT=$KLPW_WORK/notify-test.out
+rc=0; timeout 60 "$KLPW_BIN" agent --notify-test --webhook-file "$KLPW_WORK/webhooks" > "$NT" 2>&1 || rc=$?
+[ "$rc" = 1 ] || fail "notify-test-exit: --notify-test exited $rc, not 1, with the webhook hanging: $(head -c 300 "$NT")"
+grep -q 'notify-test: generic target 1: failed: curl exit 28' "$NT" ||
+	fail "notify-test-line: no failure line for the webhook: $(head -c 300 "$NT")"
+! grep -q 'secret-token-path' "$NT" || fail "notify-test-url: --notify-test printed the webhook URL"
 
 noebpf=
 [ "$KLPW_MODE" = noebpf ] && noebpf=--no-ebpf
