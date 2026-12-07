@@ -1,0 +1,53 @@
+name: release
+
+# A pushed tag vX.Y.Z builds the release here, with the tools pinned in scripts/toolchain.env: the tarball
+# (scripts/release.sh), the .deb and .rpm made from it (scripts/package.sh), the unit tests, and the packages
+# installed, run and removed in six distributions (scripts/check-packages.sh). Everything goes to a DRAFT release
+# with its checksums. The kernel test suite then runs on that exact tarball in test VMs, and a person publishes the
+# draft only after it passes: nothing here publishes.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
+          components: rust-src
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STABLE }}
+          targets: x86_64-unknown-linux-musl
+      # No build cache: the release is built from nothing.
+      - name: Install bpf-linker, musl-tools and nfpm
+        run: scripts/ci-install-tools.sh
+      - name: The tag names the version in Cargo.toml
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"$/\1/p' klp-watch/Cargo.toml | head -1)
+          [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $V"; exit 1; }
+          echo "V=$V" >> "$GITHUB_ENV"
+      - run: cargo test -p klp-watch-core -p klp-watch-common
+      - run: scripts/release.sh "$RUNNER_TEMP/dist"
+      - run: scripts/package.sh "$RUNNER_TEMP/dist/klp-watch-$V-x86_64-linux.tar.gz" "$RUNNER_TEMP/dist"
+      - run: scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
+      - name: Draft release with every file and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          awk -v v="$V" '$0 ~ "^## " v "( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          cd "$RUNNER_TEMP/dist"
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "klp-watch $V" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "klp-watch-$V-x86_64-linux.tar.gz" SHA256SUMS \
+            "klp-watch_$V-1_amd64.deb" "klp-watch-$V-1.x86_64.rpm" SHA256SUMS-packages

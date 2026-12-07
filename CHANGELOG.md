@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- Blocked-task records say why each task holds the transition: running, sleeping in a function the transition
+  changes (named), an unreliable stack (only the kernel can say this), or unknown. With eBPF the reason is the
+  kernel's own verdict from its last attempt to switch the task (`klp_check_and_switch_task`); without it, it is
+  inferred from `/proc` and marked `"source":"inferred"`.
+- Packages: a .deb and an .rpm built from the release tarball, installed, run and removed in Debian 12 and 13,
+  Ubuntu 22.04 and 24.04, Rocky Linux 9 and openSUSE Leap 15.6 by CI on every change.
+- Releases are built by GitHub Actions from a tag, as a draft, with the toolchains pinned in
+  `scripts/toolchain.env` (Rust 1.100.1, nightly-2026-11-28 for the eBPF object, bpf-linker 0.13.0). The tarball
+  carries a `BUILDINFO` file naming the commit and the exact compilers.
+
 ## 0.3.1 (2026-12-06)
 
 - Fix: a status round that ran while a live patch module was still loading reported it as `module-without-patch`

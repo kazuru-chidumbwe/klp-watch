@@ -9,48 +9,58 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  BPF_LINKER_VERSION: 0.13.0
 
+# Every job builds with the tools pinned in scripts/toolchain.env (read into the environment by its first step) and
+# rust-toolchain.toml, the same ones scripts/release.sh demands.
 jobs:
   fmt:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      # rustfmt.toml uses options that only nightly rustfmt applies.
-      - uses: dtolnay/rust-toolchain@nightly
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      # rustfmt.toml uses options that only nightly rustfmt applies; the pinned nightly keeps the check stable.
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
           components: rustfmt
-      - run: cargo +nightly fmt --all -- --check
+      - run: cargo "+$RUST_EBPF_NIGHTLY" fmt --all -- --check
 
   test:
-    # The output, clock, sysfs and blocking-task logic, on stable, without eBPF.
+    # The output, clock, sysfs and blocking-task logic, without eBPF.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STABLE }}
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p klp-watch-core -p klp-watch-common
 
   build:
-    # Building the user-space crate builds the eBPF object, which needs nightly with rust-src
-    # and bpf-linker, so clippy runs here too.
+    # Building the user-space crate builds the eBPF object, which needs the eBPF nightly with rust-src and
+    # bpf-linker, so clippy runs here too.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
           components: rust-src
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_STABLE }}
           components: clippy
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
       # The prebuilt release binary: `cargo install bpf-linker` needs a matching LLVM with llvm-config.
-      - name: Install bpf-linker ${{ env.BPF_LINKER_VERSION }}
+      - name: Install bpf-linker
         run: |
           curl -sSfL "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
             | tar --zstd -x -C "$RUNNER_TEMP"
           install -m 0755 "$(find "$RUNNER_TEMP" -type f -name bpf-linker | head -1)" "$HOME/.cargo/bin/bpf-linker"
-          bpf-linker --version
+      - run: scripts/check-toolchain.sh
       - run: cargo clippy --workspace --exclude klp-watch-ebpf --all-targets -- -D warnings
       - run: cargo build --release
       - run: ./target/release/klp-watch --version
@@ -80,33 +90,22 @@ jobs:
   packages:
     # The release tarball as scripts/release.sh builds it, the .deb and .rpm made from it by scripts/package.sh,
     # and each package installed, run and removed in a fresh container of every distribution the kernel suite
-    # covers (scripts/check-packages.sh).
+    # covers (scripts/check-packages.sh). The release workflow runs the same steps on a tag.
     runs-on: ubuntu-24.04
-    env:
-      NFPM_VERSION: 2.49.0
-      NFPM_SHA256: 2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
           components: rust-src
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ env.RUST_STABLE }}
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - name: Install bpf-linker ${{ env.BPF_LINKER_VERSION }} and musl-tools
-        run: |
-          sudo apt-get install -y -qq musl-tools
-          curl -sSfL "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
-            | tar --zstd -x -C "$RUNNER_TEMP"
-          install -m 0755 "$(find "$RUNNER_TEMP" -type f -name bpf-linker | head -1)" "$HOME/.cargo/bin/bpf-linker"
-      - name: Install nfpm ${{ env.NFPM_VERSION }}
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/nfpm.tar.gz" \
-            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
-          echo "${NFPM_SHA256}  $RUNNER_TEMP/nfpm.tar.gz" | sha256sum -c -
-          tar -C "$HOME/.cargo/bin" -xzf "$RUNNER_TEMP/nfpm.tar.gz" nfpm
-          nfpm --version
+      - name: Install bpf-linker, musl-tools and nfpm
+        run: scripts/ci-install-tools.sh
       # Outside the work tree: release.sh refuses a tree with untracked files.
       - run: scripts/release.sh "$RUNNER_TEMP/dist"
       - run: scripts/package.sh "$RUNNER_TEMP"/dist/klp-watch-*-x86_64-linux.tar.gz "$RUNNER_TEMP/dist"
@@ -116,8 +115,9 @@ jobs:
           scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
       - uses: actions/upload-artifact@v7
         with:
-          name: klp-watch-packages
+          name: klp-watch-release-and-packages
           path: |
+            ${{ runner.temp }}/dist/*.tar.gz
             ${{ runner.temp }}/dist/*.deb
             ${{ runner.temp }}/dist/*.rpm
             ${{ runner.temp }}/dist/SHA256SUMS*

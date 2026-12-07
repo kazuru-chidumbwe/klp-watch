@@ -18,12 +18,14 @@ the distribution and the `klp-watch doctor` output. Tested kernels are listed in
 
 ## Building
 
-See [Build](README.md#build) in the README: Rust stable and nightly (with `rust-src`) and bpf-linker.
+See [Build](README.md#build) in the README: the Rust toolchains and bpf-linker pinned in `scripts/toolchain.env`.
+Releases are built by `.github/workflows/release.yml` from a tag, with exactly those tools; each tarball names them
+in its `BUILDINFO` file.
 
 ## Before you send a change
 
 ```bash
-cargo +nightly fmt --all                                                    # rustfmt.toml uses nightly options
+. scripts/toolchain.env && cargo "+$RUST_EBPF_NIGHTLY" fmt --all            # the pinned nightly; rustfmt.toml uses nightly options
 cargo clippy --workspace --exclude klp-watch-ebpf --all-targets -- -D warnings
 cargo test -p klp-watch-core -p klp-watch-common                            # no root
 ```

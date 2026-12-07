@@ -49,8 +49,11 @@ the first three rows still works there. `klp-watch doctor` says which applies on
 
 ## Build
 
-Needs Linux 5.8 or later with `CONFIG_LIVEPATCH`, Rust stable and nightly (with `rust-src`), and
-[bpf-linker](https://github.com/aya-rs/bpf-linker). The prebuilt binaries on its
+Needs Linux 5.8 or later with `CONFIG_LIVEPATCH`, the Rust toolchains pinned in
+[`scripts/toolchain.env`](scripts/toolchain.env) (a stable release for user space, which rustup selects from
+`rust-toolchain.toml`, and a dated nightly with `rust-src` for the eBPF object), and
+[bpf-linker](https://github.com/aya-rs/bpf-linker) at the pinned version. `scripts/check-toolchain.sh` says whether
+a machine has them. The prebuilt binaries on bpf-linker's
 [releases page](https://github.com/aya-rs/bpf-linker/releases) are the easy way; `cargo install bpf-linker` needs
 a matching LLVM with `llvm-config`.
 

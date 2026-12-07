@@ -2,14 +2,15 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # release.sh OUTDIR: build the release tarball for the version in klp-watch/Cargo.toml from a clean tree.
-# Needs the stable and nightly Rust toolchains of CI (nightly with rust-src), bpf-linker, the target
-# x86_64-unknown-linux-musl, readelf and GNU tar.
+# Needs the toolchains pinned in scripts/toolchain.env (stable with the target x86_64-unknown-linux-musl, the
+# eBPF nightly with rust-src, bpf-linker), readelf and GNU tar; scripts/check-toolchain.sh refuses any other.
 #
 # OUTDIR gets klp-watch-VERSION-x86_64-linux.tar.gz and SHA256SUMS. The tarball holds:
 #   bin/klp-watch                    statically linked, so one file runs on every distribution
 #   share/man/man1/klp-watch.1       built from the binary's --help texts (scripts/man.sh)
 #   contrib/                         systemd units, logrotate, Prometheus rules, Grafana dashboard, Wazuh rules
 #   doc/install.md, README.md, CHANGELOG.md, LICENSE-*
+#   BUILDINFO                        the commit and the exact compilers and linker that built the binary
 # The archive is reproducible: file times are the last commit's time, owners are root, entries are sorted.
 # The script refuses a dirty tree, a CHANGELOG without a section for the version, an install guide for another
 # version, and a binary that is not static or reports another version.
@@ -24,6 +25,7 @@ N=klp-watch-$V-x86_64-linux
 grep -q "^## $V\( \|$\)" CHANGELOG.md || { echo "release.sh: CHANGELOG.md has no section for $V" >&2; exit 1; }
 grep -q "^V=$V$" docs/install.md || { echo "release.sh: docs/install.md is not for $V" >&2; exit 1; }
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+TOOLS=$(scripts/check-toolchain.sh)
 
 cargo build --release --target "$T"
 BIN=${CARGO_TARGET_DIR:-target}/$T/release/klp-watch
@@ -39,6 +41,11 @@ scripts/man.sh "$BIN" > "$S/$N/share/man/man1/klp-watch.1"
 cp -r contrib "$S/$N/"
 cp docs/install.md "$S/$N/doc/"
 cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE LICENSE-GPL2 "$S/$N/"
+{
+	echo "klp-watch $V"
+	echo "commit    $(git rev-parse HEAD)"
+	echo "$TOOLS"
+} > "$S/$N/BUILDINFO"
 find "$S/$N" -type d -exec chmod 0755 {} +
 find "$S/$N" -type f ! -path "*/bin/*" -exec chmod 0644 {} +
 

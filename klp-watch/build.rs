@@ -23,5 +23,22 @@ fn main() -> anyhow::Result<()> {
             .as_str(),
         ..Default::default()
     };
-    aya_build::build_ebpf([ebpf_package], Toolchain::default())
+    let nightly = ebpf_toolchain()?;
+    aya_build::build_ebpf([ebpf_package], Toolchain::Custom(&nightly))
+}
+
+/// The nightly that builds the eBPF object: RUST_EBPF_NIGHTLY in scripts/toolchain.env, so every build uses the
+/// pinned one. KLPW_EBPF_TOOLCHAIN overrides it for a one-off build with another nightly.
+fn ebpf_toolchain() -> anyhow::Result<String> {
+    println!("cargo:rerun-if-env-changed=KLPW_EBPF_TOOLCHAIN");
+    if let Ok(t) = std::env::var("KLPW_EBPF_TOOLCHAIN") {
+        return Ok(t);
+    }
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/toolchain.env");
+    println!("cargo:rerun-if-changed={path}");
+    let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
+    text.lines()
+        .find_map(|l| l.strip_prefix("RUST_EBPF_NIGHTLY="))
+        .map(|v| v.trim().to_string())
+        .ok_or_else(|| anyhow!("no RUST_EBPF_NIGHTLY in {path}"))
 }

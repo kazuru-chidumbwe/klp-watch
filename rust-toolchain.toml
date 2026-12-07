@@ -1,0 +1,7 @@
+# The stable toolchain for user space, pinned. It must match RUST_STABLE in scripts/toolchain.env, which also pins
+# the nightly that builds the eBPF object (klp-watch/build.rs).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-unknown-linux-musl"]
+profile = "minimal"
