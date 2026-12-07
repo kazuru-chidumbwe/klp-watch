@@ -23,6 +23,9 @@ for f in "$DEB" "$RPM"; do [ -f "$DIR/$f" ] || { echo "check-packages: $DIR/$f m
 read -r -d '' INNER <<'EOF' || true
 set -eu
 fam=$1 V=$2 DEB=$3 RPM=$4
+# Ubuntu's container images are minimised: a dpkg rule drops man pages and most of /usr/share/doc on install, which
+# a full Ubuntu system does not do. Remove the rule so the check sees what an ordinary install gets.
+rm -f /etc/dpkg/dpkg.cfg.d/excludes
 case $fam in
 	deb) apt-get install -y -qq "/pkg/$DEB" > /tmp/install.log 2>&1 ;;
 	dnf) dnf install -y -q "/pkg/$RPM" > /tmp/install.log 2>&1 ;;

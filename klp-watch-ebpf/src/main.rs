@@ -117,7 +117,9 @@ static PENDING: PerCpuArray<[u64; 2]> = PerCpuArray::with_max_entries(1, 0);
 #[kprobe]
 pub fn on_check_and_switch_task(ctx: ProbeContext) -> u32 {
     // int klp_check_and_switch_task(struct task_struct *task, void *arg)
-    if let (Some(task), Some(arg), Some(slot)) = (ctx.arg::<u64>(0), ctx.arg::<u64>(1), PENDING.get_ptr_mut(0)) {
+    if let (Some(task), Some(arg), Some(slot)) =
+        (ctx.arg::<u64>(0), ctx.arg::<u64>(1), PENDING.get_ptr_mut(0))
+    {
         // SAFETY: a per-CPU slot is only written by programs running on this CPU.
         unsafe { *slot = [task, arg] };
     }
@@ -137,7 +139,8 @@ pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
         return 0;
     }
     // SAFETY: bpf_probe_read_kernel checks the read; a fault returns an error.
-    let Ok(tid) = (unsafe { bpf_probe_read_kernel((task + u64::from(pid_off)) as *const i32) }) else {
+    let Ok(tid) = (unsafe { bpf_probe_read_kernel((task + u64::from(pid_off)) as *const i32) })
+    else {
         return 0;
     };
     let tid = tid as u32;
@@ -155,7 +158,8 @@ pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
     if ret == -EADDRINUSE && arg != 0 {
         // SAFETY: as above, for the pointer the kernel left in *arg and the string it points to.
         if let Ok(name) = unsafe { bpf_probe_read_kernel(arg as *const u64) } {
-            let _ = unsafe { bpf_probe_read_kernel_str_bytes(name as *const u8, &mut entry.function) };
+            let _ =
+                unsafe { bpf_probe_read_kernel_str_bytes(name as *const u8, &mut entry.function) };
         }
     }
     let _ = HOLDS.insert(&tid, &entry, 0);
