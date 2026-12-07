@@ -2,15 +2,21 @@ name: release
 
 # A pushed tag vX.Y.Z builds the release here, with the tools pinned in scripts/toolchain.env: the tarball
 # (scripts/release.sh), the .deb and .rpm made from it (scripts/package.sh), the unit tests, and the packages
-# installed, run and removed in six distributions (scripts/check-packages.sh). Everything goes to a DRAFT release
-# with its checksums. The kernel test suite then runs on that exact tarball in test VMs, and a person publishes the
-# draft only after it passes: nothing here publishes.
+# installed, run and removed in six distributions (scripts/check-packages.sh), and CycloneDX SBOMs (scripts/sbom.sh).
+# The tarball and both packages get GitHub build provenance attestations, and the SBOMs are attested against the
+# tarball, so anyone can check where a file came from:
+#   gh attestation verify klp-watch-VERSION-x86_64-linux.tar.gz --repo kazuru-chidumbwe/klp-watch
+# Everything goes to a DRAFT release with its checksums. The kernel test suite then runs on that exact tarball in
+# test VMs, and a person publishes the draft only after it passes: nothing here publishes.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
 
 permissions:
   contents: write
+  # Build provenance and SBOM attestations, signed with the workflow's own identity (Sigstore).
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -41,6 +47,24 @@ jobs:
       - run: scripts/release.sh "$RUNNER_TEMP/dist"
       - run: scripts/package.sh "$RUNNER_TEMP/dist/klp-watch-$V-x86_64-linux.tar.gz" "$RUNNER_TEMP/dist"
       - run: scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
+      - name: SBOMs
+        run: |
+          cargo install --locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
+          scripts/sbom.sh "$RUNNER_TEMP/dist"
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-x86_64-linux.tar.gz
+            ${{ runner.temp }}/dist/klp-watch_${{ env.V }}-1_amd64.deb
+            ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-1.x86_64.rpm
+      - uses: actions/attest-sbom@v4
+        with:
+          subject-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-x86_64-linux.tar.gz
+          sbom-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}.cdx.json
+      - uses: actions/attest-sbom@v4
+        with:
+          subject-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-x86_64-linux.tar.gz
+          sbom-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-ebpf.cdx.json
       - name: Draft release with every file and its checksum
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,4 +74,5 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "klp-watch $V" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "klp-watch-$V-x86_64-linux.tar.gz" SHA256SUMS \
-            "klp-watch_$V-1_amd64.deb" "klp-watch-$V-1.x86_64.rpm" SHA256SUMS-packages
+            "klp-watch_$V-1_amd64.deb" "klp-watch-$V-1.x86_64.rpm" SHA256SUMS-packages \
+            "klp-watch-$V.cdx.json" "klp-watch-$V-ebpf.cdx.json"

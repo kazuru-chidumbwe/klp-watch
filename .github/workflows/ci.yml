@@ -163,6 +163,10 @@ jobs:
         run: |
           V=$(sed -n 's/^version = "\(.*\)"$/\1/p' klp-watch/Cargo.toml | head -1)
           scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
+      - name: SBOMs, as the release makes them
+        run: |
+          cargo install --locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
+          scripts/sbom.sh "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@v7
         with:
           name: klp-watch-release-and-packages
@@ -171,6 +175,7 @@ jobs:
             ${{ runner.temp }}/dist/*.deb
             ${{ runner.temp }}/dist/*.rpm
             ${{ runner.temp }}/dist/SHA256SUMS*
+            ${{ runner.temp }}/dist/*.cdx.json
 
 # The kernel smoke tests (scripts/smoke.sh, scripts/smoke-blocked.sh) load modules and need root,
 # so they run on a test VM, not on GitHub's runners.

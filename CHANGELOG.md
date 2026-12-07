@@ -10,7 +10,13 @@
   Ubuntu 22.04 and 24.04, Rocky Linux 9 and openSUSE Leap 15.6 by CI on every change.
 - Releases are built by GitHub Actions from a tag, as a draft, with the toolchains pinned in
   `scripts/toolchain.env` (Rust 1.100.1, nightly-2026-11-28 for the eBPF object, bpf-linker 0.13.0). The tarball
-  carries a `BUILDINFO` file naming the commit and the exact compilers.
+  carries a `BUILDINFO` file naming the commit and the exact compilers. Two builds of one commit in two different
+  folders give identical files; CI checks this on every push.
+- Each release file has a GitHub build provenance attestation (`gh attestation verify`), and the release has
+  CycloneDX SBOMs for user space and for the eBPF program, attested against the tarball.
+- The agent exports every alert code at 0 from its start, so the first alert of a kind shows in `increase()` and
+  on the dashboard's "Alerts by code".
+- With eBPF, the agent dates a transition from the kernel's start of it, not from its own first sight of it.
 
 ## 0.3.1 (2026-12-06)
 
