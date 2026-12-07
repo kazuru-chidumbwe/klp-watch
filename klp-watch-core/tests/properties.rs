@@ -558,6 +558,7 @@ proptest! {
                     patch_state: s,
                     wchan: "do_nanosleep".to_string(),
                     stack: Some(frames.iter().map(|f| format!("{f}+0x1c/0x40")).collect()),
+                    ..Default::default()
                 });
             }
         }
@@ -639,7 +640,7 @@ proptest! {
         let list: Vec<Task> = states
             .iter()
             .enumerate()
-            .map(|(i, s)| Task { pid: i as u32, tid: i as u32, comm: String::new(), patch_state: *s, wchan: "0".into(), stack: None })
+            .map(|(i, s)| Task { pid: i as u32, tid: i as u32, comm: String::new(), patch_state: *s, wchan: "0".into(), stack: None, ..Default::default() })
             .collect();
         let want: Vec<u32> = list.iter().filter(|t| t.patch_state != target).map(|t| t.tid).collect();
         let got: Vec<u32> = tasks::blocking(list, target).iter().map(|t| t.tid).collect();
@@ -738,6 +739,7 @@ fn task(tid: u32, state: i64) -> Task {
         patch_state: state,
         wchan: "0".into(),
         stack: None,
+        ..Default::default()
     }
 }
 

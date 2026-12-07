@@ -9,7 +9,7 @@ use std::{fs, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     pub pid: u32,
     pub tid: u32,
@@ -20,6 +20,132 @@ pub struct Task {
     /// Kernel stack, innermost frame first, when requested and readable (root only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stack: Option<Vec<String>>,
+    /// The scheduler state letter from /proc/<pid>/task/<tid>/stat: R running or runnable, S sleeping, D in
+    /// uninterruptible sleep, and so on. Empty when it could not be read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run_state: String,
+    /// Why the task holds the transition, once `explain` has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
+}
+
+/// Why a task has not switched. The kernel tries to switch each task in `klp_try_switch_task` and gives up on it
+/// for one of three reasons: the task is running on another CPU, its stack cannot be walked reliably, or a
+/// function the transition changes is on its stack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldReason {
+    Running,
+    UnreliableStack,
+    /// A function the transition changes is on the task's stack: `function` names it.
+    SleepingIn,
+    Unknown,
+}
+
+/// Where a reason came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldSource {
+    /// The kernel's own verdict, read from its last attempt to switch the task.
+    Kernel,
+    /// Worked out from /proc: the scheduler state, then the stack (or the wait channel without a stack) against
+    /// the functions under the patch in sysfs. Never claims an unreliable stack, which only the kernel can tell.
+    Inferred,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hold {
+    pub reason: HoldReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function: Option<String>,
+    pub source: HoldSource,
+}
+
+/// The functions a patch changes, from the `<function>,<sympos>` directories under each of its objects in sysfs
+/// (`root` is normally /sys/kernel/livepatch). Empty if the patch is gone or unreadable.
+pub fn patched_functions(root: &Path, patch: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Ok(objects) = fs::read_dir(root.join(patch)) else {
+        return out;
+    };
+    for o in objects.flatten() {
+        if !o.path().is_dir() {
+            continue;
+        }
+        let Ok(funcs) = fs::read_dir(o.path()) else {
+            continue;
+        };
+        for f in funcs.flatten() {
+            if !f.path().is_dir() {
+                continue;
+            }
+            if let Some((name, pos)) = f.file_name().to_str().and_then(|n| n.rsplit_once(','))
+                && pos.parse::<u64>().is_ok()
+            {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// A stack frame as /proc/<pid>/stack prints it, "name+0x1c/0x40" or "name+0x1c/0x40 [module]": the function
+/// name and the module, if any.
+fn frame_parts(frame: &str) -> (&str, Option<&str>) {
+    let (sym, module) = match frame.split_once(' ') {
+        Some((s, m)) => (
+            s,
+            m.trim().strip_prefix('[').and_then(|m| m.strip_suffix(']')),
+        ),
+        None => (frame, None),
+    };
+    (sym.split('+').next().unwrap_or(sym), module)
+}
+
+/// The inferred reason a blocking task holds the transition of `patch`, whose changed functions are `patched`.
+/// The order is the kernel's: a task that is running is reported as running before its stack is looked at. A frame
+/// counts when it names a changed function or lies in the patch's own module (the replacement functions, which are
+/// what a task holds while a patch is being disabled). Without a stack the wait channel stands in for the innermost
+/// frame, which tells only whether the task sleeps directly in a changed function.
+pub fn infer_hold(t: &Task, patch: &str, patched: &[String]) -> Hold {
+    let hold = |reason, function| Hold {
+        reason,
+        function,
+        source: HoldSource::Inferred,
+    };
+    if t.run_state == "R" {
+        return hold(HoldReason::Running, None);
+    }
+    let hit = |frame: &str| {
+        let (name, module) = frame_parts(frame);
+        (patched.iter().any(|p| p == name) || module == Some(patch)).then(|| name.to_string())
+    };
+    let found = match &t.stack {
+        Some(frames) => frames.iter().find_map(|f| hit(f)),
+        None => hit(&t.wchan).filter(|_| t.wchan != "0"),
+    };
+    match found {
+        Some(f) => hold(HoldReason::SleepingIn, Some(f)),
+        None => hold(HoldReason::Unknown, None),
+    }
+}
+
+/// Give every task without a reason the inferred one. A reason the kernel gave is kept.
+pub fn explain(tasks: &mut [Task], patch: &str, patched: &[String]) {
+    for t in tasks.iter_mut().filter(|t| t.hold.is_none()) {
+        t.hold = Some(infer_hold(t, patch, patched));
+    }
+}
+
+/// The scheduler state letter in a /proc stat line: the first field after the command name, which is in
+/// parentheses and may itself hold spaces and parentheses.
+fn stat_state(stat: &str) -> String {
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .unwrap_or_default()
+        .to_string()
 }
 
 fn numeric_dirs(p: &Path) -> Vec<u32> {
@@ -75,6 +201,10 @@ pub fn scan(proc_root: &Path, with_stack: bool) -> Vec<Task> {
                 } else {
                     None
                 },
+                run_state: fs::read_to_string(t.join("stat"))
+                    .map(|s| stat_state(&s))
+                    .unwrap_or_default(),
+                hold: None,
             });
         }
     }
@@ -243,6 +373,7 @@ mod tests {
             patch_state: 0,
             wchan: "0".into(),
             stack: None,
+            ..Default::default()
         };
         (std::cell::Cell::new(0), vec![t])
     }
@@ -444,6 +575,7 @@ mod tests {
                     patch_state: state.parse().unwrap(),
                     wchan: "msleep".into(),
                     stack: None,
+                    ..Default::default()
                 }]
             }
         };
@@ -491,5 +623,147 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    #[test]
+    fn stat_state_survives_odd_names() {
+        assert_eq!(stat_state("42 (cat) S 1 42 42 0"), "S");
+        assert_eq!(stat_state("43 (a) b (c)) R 1 43"), "R");
+        assert_eq!(stat_state("garbage"), "");
+    }
+
+    #[test]
+    fn patched_functions_come_from_sysfs() {
+        let d = tempfile::tempdir().unwrap();
+        for p in [
+            "p/vmlinux/cmdline_proc_show,1",
+            "p/busymod/busymod_work_func,1",
+            "p/vmlinux/meminfo_proc_show,2",
+        ] {
+            fs::create_dir_all(d.path().join(p)).unwrap();
+        }
+        fs::write(d.path().join("p/enabled"), "1\n").unwrap();
+        fs::write(d.path().join("p/vmlinux/patched"), "1\n").unwrap();
+        assert_eq!(
+            patched_functions(d.path(), "p"),
+            vec![
+                "busymod_work_func",
+                "cmdline_proc_show",
+                "meminfo_proc_show"
+            ]
+        );
+        assert!(patched_functions(d.path(), "gone").is_empty());
+    }
+
+    #[test]
+    fn hold_is_inferred_in_the_kernels_order() {
+        let patched = vec!["busymod_work_func".to_string()];
+        let t = |run_state: &str, wchan: &str, stack: Option<Vec<&str>>| Task {
+            run_state: run_state.into(),
+            wchan: wchan.into(),
+            stack: stack.map(|s| s.into_iter().map(String::from).collect()),
+            ..Default::default()
+        };
+        let reason = |t: &Task| {
+            let h = infer_hold(t, "livepatch_busy", &patched);
+            assert_eq!(h.source, HoldSource::Inferred);
+            (h.reason, h.function)
+        };
+        // Running comes first, whatever the stack shows.
+        assert_eq!(
+            reason(&t("R", "0", Some(vec!["busymod_work_func+0x1c/0x40"]))),
+            (HoldReason::Running, None)
+        );
+        // A changed function on the stack, below the innermost frame.
+        assert_eq!(
+            reason(&t(
+                "S",
+                "msleep",
+                Some(vec![
+                    "msleep+0x2d/0x40",
+                    "busymod_work_func+0x1c/0x40",
+                    "process_one_work+0x17b/0x330"
+                ])
+            )),
+            (HoldReason::SleepingIn, Some("busymod_work_func".into()))
+        );
+        // A replacement function in the patch's own module, as while the patch is being disabled.
+        assert_eq!(
+            reason(&t(
+                "D",
+                "0",
+                Some(vec![
+                    "livepatch_busymod_work_func+0x1c/0x40 [livepatch_busy]"
+                ])
+            )),
+            (
+                HoldReason::SleepingIn,
+                Some("livepatch_busymod_work_func".into())
+            )
+        );
+        // A stack with nothing changed on it: unknown, never "unreliable stack".
+        assert_eq!(
+            reason(&t(
+                "S",
+                "ep_poll",
+                Some(vec!["ep_poll+0x1/0x2", "do_epoll_wait+0x1/0x2"])
+            )),
+            (HoldReason::Unknown, None)
+        );
+        // Without a stack, the wait channel decides.
+        assert_eq!(
+            reason(&t("S", "busymod_work_func", None)),
+            (HoldReason::SleepingIn, Some("busymod_work_func".into()))
+        );
+        assert_eq!(reason(&t("S", "msleep", None)), (HoldReason::Unknown, None));
+        assert_eq!(reason(&t("", "0", None)), (HoldReason::Unknown, None));
+    }
+
+    #[test]
+    fn explain_keeps_the_kernels_reason() {
+        let kernel = Hold {
+            reason: HoldReason::UnreliableStack,
+            function: None,
+            source: HoldSource::Kernel,
+        };
+        let mut list = vec![
+            Task {
+                tid: 1,
+                run_state: "R".into(),
+                hold: Some(kernel.clone()),
+                ..Default::default()
+            },
+            Task {
+                tid: 2,
+                run_state: "R".into(),
+                ..Default::default()
+            },
+        ];
+        explain(&mut list, "p", &[]);
+        assert_eq!(list[0].hold, Some(kernel));
+        assert_eq!(
+            list[1].hold.as_ref().map(|h| &h.reason),
+            Some(&HoldReason::Running)
+        );
+    }
+
+    #[test]
+    fn hold_serializes_plainly() {
+        let t = Task {
+            tid: 7,
+            run_state: "S".into(),
+            hold: Some(Hold {
+                reason: HoldReason::SleepingIn,
+                function: Some("f".into()),
+                source: HoldSource::Inferred,
+            }),
+            ..Default::default()
+        };
+        let j = serde_json::to_string(&t).unwrap();
+        assert!(j.contains(r#""run_state":"S","hold":{"reason":"sleeping_in","function":"f","source":"inferred"}"#), "{j}");
+        let old: Task =
+            serde_json::from_str(r#"{"pid":1,"tid":1,"comm":"a","patch_state":0,"wchan":"0"}"#)
+                .unwrap();
+        assert!(old.hold.is_none() && old.run_state.is_empty());
     }
 }

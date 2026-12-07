@@ -288,7 +288,9 @@ async fn main() -> anyhow::Result<()> {
                     .find(|(_, s)| s.in_transition())
                     .map(|(name, s)| (name.as_str(), s.target_state()));
                 let stacks = opts.stacks;
-                if let Some(rep) = tracker.poll(clock::monotonic_ns(), transition, || tasks::scan(Path::new(PROC), stacks)) {
+                if let Some(mut rep) = tracker.poll(clock::monotonic_ns(), transition, || tasks::scan(Path::new(PROC), stacks)) {
+                    let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
+                    tasks::explain(&mut rep.tasks, &rep.patch, &patched);
                     out(&Record::Blocked {
                         wall_ns: wall_now(),
                         patch: rep.patch,
