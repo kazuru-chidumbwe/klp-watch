@@ -1,0 +1,23 @@
+klp-watch is open source software.
+
+Copyright (c) 2026 Seke Kazuru
+Portions (the build scripts and workspace layout) come from aya-template,
+Copyright (c) 2021 Alessandro Decina.
+
+User space (the crates klp-watch, klp-watch-core and klp-watch-common) is
+licensed under either of
+
+  - the MIT License (LICENSE-MIT), or
+  - the Apache License, Version 2.0 (LICENSE-APACHE),
+
+at your option. SPDX-License-Identifier: MIT OR Apache-2.0
+
+The eBPF program (the crate klp-watch-ebpf) is licensed under either of
+
+  - the MIT License (LICENSE-MIT), or
+  - the GNU General Public License, version 2 (LICENSE-GPL2),
+
+at your option. SPDX-License-Identifier: MIT OR GPL-2.0
+
+The full texts of the three licenses are in LICENSE-MIT, LICENSE-APACHE and
+LICENSE-GPL2 in the root of this repository.

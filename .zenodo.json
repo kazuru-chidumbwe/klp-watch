@@ -1,7 +1,7 @@
 {
   "title": "klp-watch",
   "upload_type": "software",
-  "description": "Monitoring for Linux kernel live patches: whether each patch finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is forced, stalls, or is disabled while its module stays loaded. Licensed MIT OR Apache-2.0.",
+  "description": "Monitoring for Linux kernel live patches: whether each patch finished applying, which tasks hold a transition up and where they sleep, and when a patch fails to enable, is forced, stalls, or is disabled while its module stays loaded. Licensed MIT OR Apache-2.0 (user space) and MIT OR GPL-2.0 (the eBPF program).",
   "creators": [
     {
       "name": "Kazuru, Seke",
