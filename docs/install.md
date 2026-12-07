@@ -6,7 +6,7 @@ same steps work on Ubuntu, Debian, RHEL and its rebuilds, and SUSE. All commands
 ## 1. Download and check
 
 ```bash
-V=0.3.1
+V=0.4.0
 curl -fLO https://github.com/kazuru-chidumbwe/klp-watch/releases/download/v$V/klp-watch-$V-x86_64-linux.tar.gz
 curl -fLO https://github.com/kazuru-chidumbwe/klp-watch/releases/download/v$V/SHA256SUMS
 sha256sum -c SHA256SUMS
@@ -16,7 +16,7 @@ cd klp-watch-$V-x86_64-linux
 
 `sha256sum -c` must print `OK` for the tarball; stop if it does not.
 
-From 0.4.0 each release file also carries a build provenance attestation from the release workflow, and the
+Each release file also carries a build provenance attestation from the release workflow, and the
 release has CycloneDX SBOMs (`klp-watch-$V.cdx.json` for user space, `klp-watch-$V-ebpf.cdx.json` for the eBPF
 program), attested against the tarball. With the GitHub CLI, this checks that the tarball was built by this
 repository's release workflow from the tagged commit:

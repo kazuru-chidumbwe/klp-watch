@@ -10,16 +10,18 @@ has shipped.
 - 0.3.0: `doctor` (what works on this kernel and why not); one statically linked x86_64 binary with a man page and
   an install guide; transition durations and transitions by result as metrics; an agent restart keeps the age of
   a stalled transition; a kernel test suite run on distribution kernels 5.14 to 7.0 in our own KVM guests.
+- 0.4.0: why each task holds a transition, from the kernel's own verdict with eBPF; transitions dated from the
+  kernel's start; .deb and .rpm packages; releases built by GitHub Actions from a tag with pinned toolchains, the
+  same files from any build folder, build provenance attestations and CycloneDX SBOMs; the kernel suite in KVM
+  guests in CI (one guest per push, all seven nightly and on tags).
 
 ## Next (to early 2027)
 
-1. **Tests on real kernels in CI.** The kernel test suite run in KVM guests on every push, not only in our lab, and
-   a public compatibility table.
+1. **A public compatibility table.** The nightly kernel suite's results per distribution kernel, published.
 2. **More metrics.** Progress while a transition runs.
 3. **eBPF probes in C (libbpf, CO-RE).** User space stays in Rust; distributions can then build klp-watch with their
    stable toolchains, and the patch name is read from the kernel's own records.
-4. **Packages.** Launchpad PPA, Fedora COPR, openSUSE OBS and the AUR, then the official archives; man pages;
-   signed releases with an SBOM.
+4. **Package repositories.** Launchpad PPA, Fedora COPR, openSUSE OBS and the AUR, then the official archives.
 5. **Vendor coverage report.** The CVEs a vendor says its loaded live patches fix, read from the vendor's own tools,
    always labelled as the vendor's statement.
 
@@ -27,8 +29,7 @@ has shipped.
 
 6. **Fleet deployment.** An Ansible role, a Kubernetes DaemonSet and a Helm chart; the agent with `CAP_BPF` and
    `CAP_PERFMON` instead of full root.
-7. **Transition diagnostics.** Why each task holds a transition up (running, sleeping in a patched function, or a
-   stack the kernel cannot trust), and a timeline export for Perfetto.
+7. **Transition timeline.** A timeline export for Perfetto.
 8. **Upstream.** A small `klpstat` tool for the BPF tools collection, and kernel tracepoints for live patch events,
    so that watching live patches no longer depends on kprobes.
 
