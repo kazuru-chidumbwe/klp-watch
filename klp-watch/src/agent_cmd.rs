@@ -599,8 +599,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                         let since = tasks::holds_since(
                             now,
                             rep.transition_ms,
-                            out.counters.transitions.kernel_start_ns(),
-                            o.poll_ms * 1_000_000,
+                            Some(out.counters.transitions.kernel_window_ns()),
                         );
                         t.kernel_holds(&mut rep.tasks, since);
                     }

@@ -181,22 +181,16 @@ pub fn apply_kernel_holds(
 }
 
 /// Where the kernel's verdicts for the running transition begin (CLOCK_MONOTONIC), for [`apply_kernel_holds`].
-/// klp-watch sees a transition first at a poll, up to one poll interval after the kernel started it, and the
-/// kernel gives its first verdict at once, so a window from klp-watch's first sight (`now - transition_ms`) can
-/// miss it, and the next comes only a second later. With eBPF the kernel's own start of the transition is known
-/// (`kernel_start`, from `klp_init_transition` or `klp_reverse_transition`), and the window begins there. It is
-/// taken only when it is no more than two poll intervals before the first sight, so a start from an earlier
-/// transition whose end was lost never lets that transition's verdicts in.
-pub fn holds_since(
-    now_ns: u64,
-    transition_ms: u64,
-    kernel_start: Option<u64>,
-    poll_ns: u64,
-) -> u64 {
-    let seen = now_ns.saturating_sub(transition_ms.saturating_mul(1_000_000));
-    match kernel_start {
-        Some(s) if s <= now_ns && seen.saturating_sub(s) <= poll_ns.saturating_mul(2) => s,
-        _ => seen,
+/// klp-watch sees a transition first at a poll, up to one poll interval after the kernel started it, and the kernel
+/// gives its first verdict at once, so a window from klp-watch's first sight (`now - transition_ms`) can miss it,
+/// and the next comes only a second later. With eBPF the window is `kernel_window`
+/// (`TransitionMetrics::kernel_window_ns`): the kernel's own start of this transition, or the end of the last one,
+/// which tells this transition's verdicts from an earlier one's by identity, not by how long klp-watch took to look.
+/// A window in the future is not taken.
+pub fn holds_since(now_ns: u64, transition_ms: u64, kernel_window: Option<u64>) -> u64 {
+    match kernel_window {
+        Some(s) if s <= now_ns => s,
+        _ => now_ns.saturating_sub(transition_ms.saturating_mul(1_000_000)),
     }
 }
 
@@ -484,9 +478,8 @@ mod tests {
     #[test]
     fn the_window_begins_at_the_kernels_start_of_the_transition() {
         let ms = 1_000_000;
-        let poll = 100 * ms;
         // Kernel start at 50_521 ms, verdict at 50_523 ms, first sight at 50_621 ms, report at 51_221 ms.
-        let since = holds_since(51_221 * ms, 600, Some(50_521 * ms), poll);
+        let since = holds_since(51_221 * ms, 600, Some(50_521 * ms));
         assert_eq!(since, 50_521 * ms);
         let mut tasks = vec![Task {
             pid: 470,
@@ -514,22 +507,16 @@ mod tests {
             ))),
             0
         );
-        // Without eBPF's start, or with a start from long before the first sight (an earlier transition whose end
-        // was lost), the window is the first sight.
-        assert_eq!(holds_since(51_221 * ms, 600, None, poll), 50_621 * ms);
+        // However late klp-watch looked, the window is the kernel's: 0 when it started mid-transition.
+        assert_eq!(holds_since(51_221 * ms, 600, Some(0)), 0);
         assert_eq!(
-            holds_since(51_221 * ms, 600, Some(40_000 * ms), poll),
-            50_621 * ms
+            holds_since(51_221 * ms, 600, Some(40_000 * ms)),
+            40_000 * ms
         );
-        // A start after the first sight (the transition was reversed) is taken: verdicts before it were for the
-        // other target.
+        // Without eBPF, or with a window in the future, it is the first sight.
+        assert_eq!(holds_since(51_221 * ms, 600, None), 50_621 * ms);
         assert_eq!(
-            holds_since(51_221 * ms, 600, Some(51_000 * ms), poll),
-            51_000 * ms
-        );
-        // A start in the future is not.
-        assert_eq!(
-            holds_since(51_221 * ms, 600, Some(60_000 * ms), poll),
+            holds_since(51_221 * ms, 600, Some(60_000 * ms)),
             50_621 * ms
         );
     }

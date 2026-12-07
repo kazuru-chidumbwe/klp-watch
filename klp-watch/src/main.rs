@@ -367,12 +367,8 @@ async fn main() -> anyhow::Result<()> {
                 let stacks = opts.stacks;
                 let now = clock::monotonic_ns();
                 if let Some(mut rep) = tracker.poll(now, transition, || tasks::scan(Path::new(PROC), stacks)) {
-                    let since = tasks::holds_since(
-                        now,
-                        rep.transition_ms,
-                        kernel.borrow().kernel_start_ns(),
-                        opts.poll_ms * 1_000_000,
-                    );
+                    let since =
+                        tasks::holds_since(now, rep.transition_ms, Some(kernel.borrow().kernel_window_ns()));
                     tracer.kernel_holds(&mut rep.tasks, since);
                     let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
                     tasks::explain(&mut rep.tasks, &rep.patch, &patched);

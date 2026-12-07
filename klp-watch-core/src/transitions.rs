@@ -63,6 +63,8 @@ pub struct TransitionMetrics {
     starting: bool,
     /// Sysfs only: the time of that first round, once its first record arrived.
     start_round_ns: Option<u64>,
+    /// eBPF only: when the last transition closed (completed, reversed, cancelled or lost).
+    last_end_ns: Option<u64>,
 }
 
 fn target_of(enabled: bool) -> &'static str {
@@ -80,6 +82,9 @@ fn reverse(target: &str) -> String {
 
 impl TransitionMetrics {
     fn close(&mut self, o: Open, end_ns: u64, result: &str) {
+        if o.patch.is_none() {
+            self.last_end_ns = Some(end_ns);
+        }
         let secs = end_ns.saturating_sub(o.start_ns) as f64 / 1e9;
         let h = self.done.entry((o.target, result.to_string())).or_default();
         for (i, le) in BUCKETS.iter().enumerate() {
@@ -140,6 +145,15 @@ impl TransitionMetrics {
             .as_ref()
             .filter(|o| o.patch.is_none())
             .map(|o| o.start_ns)
+    }
+
+    /// With eBPF, the earliest CLOCK_MONOTONIC time from which a kernel record belongs to the transition running now.
+    /// That is its start, when the agent saw it; else the end of the last transition it saw close, since the kernel
+    /// runs one transition at a time and whatever came after that end is this one (the agent started in the middle
+    /// of it, or its start event was dropped); else 0, when the agent has seen no transition at all and every record
+    /// it holds, all taken since it attached, is from this one.
+    pub fn kernel_window_ns(&self) -> u64 {
+        self.kernel_start_ns().or(self.last_end_ns).unwrap_or(0)
     }
 
     pub fn record(&mut self, r: &Record, ebpf: bool) {
@@ -334,6 +348,22 @@ mod tests {
         // Without eBPF the kernel's start is not known.
         let m = feed(&[s("p", 5, "0", "1", true)], false);
         assert_eq!(m.kernel_start_ns(), None);
+    }
+
+    #[test]
+    fn kernel_window_is_the_running_transitions_start_or_the_last_end() {
+        // Nothing seen yet (started in the middle of a transition): every record counts.
+        let mut m = TransitionMetrics::default();
+        assert_eq!(m.kernel_window_ns(), 0);
+        m.record(&k("klp_init_transition", 5, Some("patched")), true);
+        assert_eq!(m.kernel_window_ns(), 5_000_000);
+        m.record(&k("klp_complete_transition", 8, None), true);
+        // Between transitions, and in one whose start was dropped: from the last end.
+        assert_eq!(m.kernel_window_ns(), 8_000_000);
+        m.record(&k("klp_init_transition", 20, Some("unpatched")), true);
+        assert_eq!(m.kernel_window_ns(), 20_000_000);
+        m.record(&k("klp_reverse_transition", 25, None), true);
+        assert_eq!(m.kernel_window_ns(), 25_000_000);
     }
 
     #[test]
