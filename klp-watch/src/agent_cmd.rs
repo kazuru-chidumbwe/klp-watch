@@ -589,7 +589,11 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                     Some(key) => scans.tasks(key, clock::monotonic_ns, || tasks::scan(Path::new(PROC), stacks)),
                     None => Vec::new(),
                 };
-                if let Some(mut rep) = blocked.poll(clock::monotonic_ns(), transition, scan) {
+                let now = clock::monotonic_ns();
+                if let Some(mut rep) = blocked.poll(now, transition, scan) {
+                    if let Some(t) = tracer.as_ref() {
+                        t.kernel_holds(&mut rep.tasks, now.saturating_sub(rep.transition_ms * 1_000_000));
+                    }
                     let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
                     tasks::explain(&mut rep.tasks, &rep.patch, &patched);
                     out.emit(&Record::Blocked {

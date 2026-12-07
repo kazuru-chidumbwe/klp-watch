@@ -5,7 +5,7 @@ use std::path::Path;
 
 use anyhow::anyhow;
 use aya::programs::KProbe;
-use klp_watch_common::PROBES;
+use klp_watch_common::{HOLD_PROBES, PROBES};
 use klp_watch_core::doctor::{self, Attach};
 
 pub const USAGE: &str = "\
@@ -20,11 +20,13 @@ Run it as root to attach the probes (each is detached again at once); without ro
 looked up. Exit status: 0 the eBPF agent works and nothing needs attention, 1 something needs attention
 (see the report), 2 this kernel has no live patch support, 3 doctor itself failed.";
 
-/// Load the eBPF object and attach every probe once; the probes go away when the object is dropped.
+/// Load the eBPF object and attach every probe, the hold probes too, once; the probes go away when the object is
+/// dropped.
 fn attach_all() -> Vec<Attach> {
     let failed = |error: String| -> Vec<Attach> {
         PROBES
             .iter()
+            .chain(HOLD_PROBES.iter())
             .map(|p| Attach {
                 program: p.program.to_string(),
                 function: p.function.to_string(),
@@ -39,6 +41,7 @@ fn attach_all() -> Vec<Attach> {
     };
     PROBES
         .iter()
+        .chain(HOLD_PROBES.iter())
         .map(|p| {
             let result = (|| -> anyhow::Result<()> {
                 let program: &mut KProbe = ebpf

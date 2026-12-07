@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-use klp_watch_common::PROBES;
+use klp_watch_common::{HOLD_PROBES, PROBES};
 use serde::Serialize;
 
 pub const SCHEMA: u32 = 1;
@@ -64,6 +64,8 @@ pub struct Facts {
     pub ksplice: bool,
     /// Attach results, when the caller could load eBPF and tried.
     pub attach: Option<Vec<Attach>>,
+    /// The byte offset of the thread id in `struct task_struct`, from the kernel's BTF, which the hold probes need.
+    pub task_pid_offset: Option<Result<u32, String>>,
 }
 
 impl Facts {
@@ -126,7 +128,11 @@ pub fn parse_lockdown(text: &str) -> Option<String> {
 
 /// The probe functions that appear in a `/proc/kallsyms` text.
 pub fn probe_symbols(kallsyms: &str) -> BTreeSet<String> {
-    let wanted: BTreeSet<&str> = PROBES.iter().map(|p| p.function).collect();
+    let wanted: BTreeSet<&str> = PROBES
+        .iter()
+        .chain(HOLD_PROBES.iter())
+        .map(|p| p.function)
+        .collect();
     kallsyms
         .lines()
         .filter_map(|l| l.split_whitespace().nth(2))
@@ -187,6 +193,49 @@ pub fn gather(root: &Path) -> Facts {
         ksplice,
         kernel,
         attach: None,
+        task_pid_offset: root
+            .join("sys/kernel/btf/vmlinux")
+            .exists()
+            .then(|| crate::btf::task_pid_offset(&root.join("sys/kernel/btf/vmlinux"))),
+    }
+}
+
+/// Whether blocked tasks get the kernel's own reason for holding the transition (the hold probes on
+/// `klp_check_and_switch_task`, which need the thread id offset from BTF) or one inferred from /proc. Information
+/// only: the inferred reason still names running tasks and patched functions on the stack.
+fn hold_reason(f: &Facts) -> Check {
+    let usable: Vec<Option<bool>> = HOLD_PROBES
+        .iter()
+        .map(|p| {
+            let attached = f
+                .attach
+                .as_ref()
+                .and_then(|v| v.iter().find(|a| a.program == p.program))
+                .map(|a| a.attached);
+            attached.or_else(|| f.kallsyms.as_ref().map(|k| k.contains(p.function)))
+        })
+        .collect();
+    let inferred = |why: String| {
+        check(
+            "hold-reason",
+            Level::Info,
+            format!("inferred from /proc: {why}"),
+            None,
+        )
+    };
+    match (&f.task_pid_offset, usable.iter().all(|u| *u == Some(true))) {
+        (None, _) => inferred("no kernel BTF (/sys/kernel/btf/vmlinux)".to_string()),
+        (Some(Err(e)), _) => inferred(format!("no task_struct.pid offset in the kernel BTF ({e})")),
+        (Some(Ok(_)), false) if usable.contains(&Some(false)) => {
+            inferred("klp_check_and_switch_task cannot be probed on this kernel".to_string())
+        }
+        (Some(Ok(_)), false) => inferred("klp_check_and_switch_task was not looked up".to_string()),
+        (Some(Ok(off)), true) => check(
+            "hold-reason",
+            Level::Ok,
+            format!("from the kernel (klp_check_and_switch_task; task_struct.pid at byte {off})"),
+            None,
+        ),
     }
 }
 
@@ -476,6 +525,7 @@ pub fn evaluate(f: &Facts) -> Report {
             None,
         )
     });
+    checks.push(hold_reason(f));
 
     if livepatch {
         checks.push(if !f.patch_state {
@@ -739,6 +789,66 @@ mod tests {
         assert_eq!(r.exit, 0, "{}", r.text());
         assert!(r.quirks.is_empty());
         assert!(r.checks.iter().all(|c| c.level <= Level::Info));
+    }
+
+    #[test]
+    fn hold_reason_says_where_the_reason_comes_from() {
+        let msg = |f: &Facts| {
+            let r = evaluate(f);
+            let c = r.checks.iter().find(|c| c.id == "hold-reason").unwrap();
+            (c.level, c.message.clone())
+        };
+        // The fixture's BTF file is a placeholder the parser refuses, and its kallsyms has no
+        // klp_check_and_switch_task.
+        let mut f = facts(|_| {});
+        assert!(matches!(f.task_pid_offset, Some(Err(_))));
+        f.task_pid_offset = None;
+        assert_eq!(
+            msg(&f),
+            (
+                Level::Info,
+                "inferred from /proc: no kernel BTF (/sys/kernel/btf/vmlinux)".into()
+            )
+        );
+        f.task_pid_offset = Some(Err("no member pid".into()));
+        assert!(
+            msg(&f)
+                .1
+                .contains("no task_struct.pid offset in the kernel BTF (no member pid)")
+        );
+        f.task_pid_offset = Some(Ok(2432));
+        assert!(msg(&f).1.contains("cannot be probed"));
+        f.kallsyms
+            .as_mut()
+            .unwrap()
+            .insert("klp_check_and_switch_task".into());
+        assert_eq!(
+            msg(&f),
+            (
+                Level::Ok,
+                "from the kernel (klp_check_and_switch_task; task_struct.pid at byte 2432)".into()
+            )
+        );
+        // An attach result outranks kallsyms: found but not attachable is inferred.
+        let mut attach = attached_all();
+        for p in HOLD_PROBES.iter() {
+            attach.push(Attach {
+                program: p.program.to_string(),
+                function: p.function.to_string(),
+                attached: p.on_return,
+                error: None,
+            });
+        }
+        f.attach = Some(attach);
+        assert!(msg(&f).1.contains("cannot be probed"));
+        // Information only: the exit status does not change.
+        assert_eq!(evaluate(&f).exit, 0);
+        // Real BTF on a test host gives the kernel's offset.
+        let real = Path::new("/sys/kernel/btf/vmlinux");
+        if real.exists() {
+            let g = gather(Path::new("/"));
+            assert!(matches!(g.task_pid_offset, Some(Ok(o)) if o > 0));
+        }
     }
 
     #[test]

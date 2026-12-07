@@ -5,13 +5,13 @@ use std::{io::Write, path::Path, time::Duration};
 use anyhow::{Context as _, anyhow};
 use aya::{
     Ebpf,
-    maps::{MapData, PerCpuArray, RingBuf},
+    maps::{Array, HashMap, MapData, PerCpuArray, RingBuf},
     programs::KProbe,
 };
-use klp_watch_common::{DROPS_INDEX, PROBES};
+use klp_watch_common::{DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, offset};
 use klp_watch_core::{
     agent::DropCount,
-    clock,
+    btf, clock,
     record::{self, Record},
     sysfs::{self, Snapshot},
     tasks::{self, BlockTracker},
@@ -27,6 +27,14 @@ mod doctor_cmd;
 mod status_cmd;
 
 const SYSFS: &str = "/sys/kernel/livepatch";
+const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
+
+// The eBPF programs compare return values with the asm-generic errno values in klp-watch-common.
+const _: () = assert!(
+    klp_watch_common::EBUSY == libc::EBUSY
+        && klp_watch_common::EINVAL == libc::EINVAL
+        && klp_watch_common::EADDRINUSE == libc::EADDRINUSE
+);
 const PROC: &str = "/proc";
 
 const USAGE: &str = "\
@@ -146,6 +154,75 @@ struct Tracer {
     drops: PerCpuArray<MapData, u64>,
     /// The drop count merged over every read; a failed read never resets it.
     drop_count: DropCount,
+    /// The kernel's last verdict on each task it could not switch, when both hold probes are attached.
+    holds: Option<HashMap<MapData, u32, HoldEntry>>,
+}
+
+/// Load and attach one probe and pass its Probe record to `out`. True if it is attached.
+fn attach(ebpf: &mut Ebpf, probe: &Probe, out: &mut dyn FnMut(&Record)) -> anyhow::Result<bool> {
+    let program: &mut KProbe = ebpf
+        .program_mut(probe.program)
+        .ok_or_else(|| anyhow!("program {} missing from the eBPF object", probe.program))?
+        .try_into()?;
+    program
+        .load()
+        .with_context(|| format!("load {}", probe.program))?;
+    let error = program.attach(probe.function, 0).err().map(|e| {
+        warn!("attach {} to {} failed: {e}", probe.program, probe.function);
+        e.to_string()
+    });
+    out(&probe_record(probe, error.clone()));
+    Ok(error.is_none())
+}
+
+fn probe_record(probe: &Probe, error: Option<String>) -> Record {
+    Record::Probe {
+        function: probe.function.to_string(),
+        program: probe.program.to_string(),
+        on_return: probe.on_return,
+        attached: error.is_none(),
+        error,
+    }
+}
+
+/// The hold probes record why the kernel could not switch a task. They need the offset of the thread id in
+/// `struct task_struct`, read from the kernel's BTF. Without it, or when either probe does not attach (kernels
+/// before `klp_check_and_switch_task`, such as mainline 5.15), blocked tasks get a reason inferred from /proc.
+fn attach_hold_probes(
+    ebpf: &mut Ebpf,
+    out: &mut dyn FnMut(&Record),
+) -> anyhow::Result<Option<HashMap<MapData, u32, HoldEntry>>> {
+    let pid_offset = match btf::task_pid_offset(Path::new(VMLINUX_BTF)) {
+        Ok(o) => o,
+        Err(e) => {
+            warn!("no task_struct.pid offset in {VMLINUX_BTF}: {e}");
+            for probe in HOLD_PROBES.iter() {
+                out(&probe_record(
+                    probe,
+                    Some(format!(
+                        "not attached: no task_struct.pid offset in kernel BTF: {e}"
+                    )),
+                ));
+            }
+            return Ok(None);
+        }
+    };
+    let mut offsets = Array::<_, u32>::try_from(
+        ebpf.map_mut("OFFSETS")
+            .ok_or_else(|| anyhow!("no OFFSETS map"))?,
+    )?;
+    offsets.set(offset::TASK_PID, pid_offset, 0)?;
+    let mut all = true;
+    for probe in HOLD_PROBES.iter() {
+        all &= attach(ebpf, probe, out)?;
+    }
+    if !all {
+        return Ok(None);
+    }
+    let holds = ebpf
+        .take_map("HOLDS")
+        .ok_or_else(|| anyhow!("no HOLDS map"))?;
+    Ok(Some(HashMap::try_from(holds)?))
 }
 
 /// Load the eBPF object, programs not yet loaded into the kernel.
@@ -172,25 +249,9 @@ impl Tracer {
     fn load(out: &mut dyn FnMut(&Record)) -> anyhow::Result<Self> {
         let mut ebpf = load_object()?;
         for probe in PROBES.iter() {
-            let program: &mut KProbe = ebpf
-                .program_mut(probe.program)
-                .ok_or_else(|| anyhow!("program {} missing from the eBPF object", probe.program))?
-                .try_into()?;
-            program
-                .load()
-                .with_context(|| format!("load {}", probe.program))?;
-            let error = program.attach(probe.function, 0).err().map(|e| {
-                warn!("attach {} to {} failed: {e}", probe.program, probe.function);
-                e.to_string()
-            });
-            out(&Record::Probe {
-                function: probe.function.to_string(),
-                program: probe.program.to_string(),
-                on_return: probe.on_return,
-                attached: error.is_none(),
-                error,
-            });
+            attach(&mut ebpf, probe, out)?;
         }
+        let holds = attach_hold_probes(&mut ebpf, out)?;
         let drops = PerCpuArray::<_, u64>::try_from(
             ebpf.take_map("DROPS")
                 .ok_or_else(|| anyhow!("no DROPS map"))?,
@@ -207,7 +268,16 @@ impl Tracer {
             fd,
             drops,
             drop_count: DropCount::default(),
+            holds,
         })
+    }
+
+    /// Give blocked tasks the reason the kernel recorded for them since `since_ns` (CLOCK_MONOTONIC).
+    fn kernel_holds(&self, tasks: &mut [tasks::Task], since_ns: u64) -> usize {
+        match &self.holds {
+            Some(h) => tasks::apply_kernel_holds(tasks, since_ns, |tid| h.get(&tid, 0).ok()),
+            None => 0,
+        }
     }
 
     /// Read the drop counter and merge it into the running count (see `DropCount`).
@@ -288,7 +358,9 @@ async fn main() -> anyhow::Result<()> {
                     .find(|(_, s)| s.in_transition())
                     .map(|(name, s)| (name.as_str(), s.target_state()));
                 let stacks = opts.stacks;
-                if let Some(mut rep) = tracker.poll(clock::monotonic_ns(), transition, || tasks::scan(Path::new(PROC), stacks)) {
+                let now = clock::monotonic_ns();
+                if let Some(mut rep) = tracker.poll(now, transition, || tasks::scan(Path::new(PROC), stacks)) {
+                    tracer.kernel_holds(&mut rep.tasks, now.saturating_sub(rep.transition_ms * 1_000_000));
                     let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
                     tasks::explain(&mut rep.tasks, &rep.patch, &patched);
                     out(&Record::Blocked {

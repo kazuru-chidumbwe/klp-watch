@@ -3,6 +3,7 @@
 //! the tasks that hold up a transition from `/proc/<pid>/task/<tid>/patch_state`.
 
 pub mod agent;
+pub mod btf;
 pub mod clock;
 pub mod doctor;
 pub mod jsonlog;

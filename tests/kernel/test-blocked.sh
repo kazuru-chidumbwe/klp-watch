@@ -3,7 +3,9 @@
 #
 # A transition held open by a busy kworker (test_klp_callbacks_busy sleeps inside the function the patch
 # changes). klp-watch must name the task the kernel itself keeps finding on that function, report the release,
-# and see the transition complete. A miss means an operator cannot tell why a patch is stuck.
+# and see the transition complete. Each named task must carry why it holds the transition: with eBPF, the kernel's own
+# reason, which must match the kernel's log (sleeping on busymod_work_func); without it, a reason inferred from
+# /proc. A miss means an operator cannot tell why a patch is stuck.
 . "$(dirname "$0")/lib.sh"
 test_init
 P=test_klp_callbacks_demo

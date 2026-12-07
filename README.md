@@ -38,12 +38,13 @@ is not allowed) polls sysfs and `/proc` instead. What each setup sees:
 | A stalled transition, with its duration | yes, with a writable state file (`state-unwritable` otherwise) | yes | yes |
 | A live patch module left loaded without its patch | yes | yes | yes |
 | The threads holding a transition up, with their kernel stacks | no | yes | yes |
+| Why each thread holds it: running, sleeping in a named function, an unreliable stack | no | inferred from `/proc` | yes, the kernel's own reason |
 | A patch that failed to enable (it never appears in sysfs) | no | no | yes |
 | A forced transition | no | no | yes |
 | When each transition step happened | no | to the poll interval | yes, from the kernel's clock |
 
 eBPF adds the events that leave no trace in sysfs, and exact timing without polling. The programs only read
-arguments and return values of nine probes on eight live patch functions; they never change kernel state, and the kernel verifies
+arguments and return values of eleven probes on nine live patch functions; they never change kernel state, and the kernel verifies
 them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
 the first three rows still works there. `klp-watch doctor` says which applies on a host.
 
@@ -66,7 +67,8 @@ cargo build --release
 ## klp-watch doctor
 
 Says what klp-watch can do on this kernel, and why not: live patch support, kernel lockdown, the way kprobes attach,
-privileges, each of the nine probes, and whether the tasks that hold a transition up can be found. It ends with the
+privileges, each of the nine event probes, whether the tasks that hold a transition up can be found, and whether their
+reason comes from the kernel or is inferred (the two probes on `klp_check_and_switch_task`). It ends with the
 modes that work and the one to run. As root it attaches every probe and detaches it again at once; without root it
 looks the probe functions up in `/proc/kallsyms` and says that it did. It also names known quirks of the kernel:
 Ksplice (which klp-watch cannot see), forced transitions before Linux 5.18, and kernel options kpatch-build refuses.
@@ -276,7 +278,7 @@ released:
 | `probe` | once per probe | `function`, `program`, `on_return`, `attached`, `error` if it failed |
 | `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch` |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
-| `blocked` | the tasks holding up a transition changed | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`) |
+| `blocked` | the tasks holding up a transition changed | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |
 | `alert` | agent only: a condition fired or resolved, or a kernel event that is an alert by itself | `severity`, `code`, `patch`, `message`, `state` (`firing`, `resolved`, `event`) |
 | `stop` | last line | `events`, `drops` (events lost because the ring buffer was full), `drops_unknown` (only when true: the last read of the drop counter failed, so `drops` is a lower bound), `malformed` |
 
@@ -289,6 +291,12 @@ Blocking tasks: during a transition the kernel keeps a state for every thread in
 `/proc/<pid>/task/<tid>/patch_state`. A thread blocks the transition while its state is not yet the target (0 while
 patching, 1 while unpatching). klp-watch reads every thread once a transition has run for `--blocked-after-ms`,
 prints a `blocked` line when the set changes, and a final one with an empty list when the transition ends.
+Each task carries `hold`, why it holds the transition: `reason` is `running`, `sleeping_in` (with `function`, a
+function the transition changes), `unreliable_stack` or `unknown`, and `source` says where the reason came from.
+With eBPF it is `kernel`: two probes on `klp_check_and_switch_task` keep the kernel's verdict from its last try to
+switch each task, which it makes about once a second, and a verdict from before the transition began is ignored.
+Without eBPF, or on kernels without that function (mainline 5.15 and older), it is `inferred` from `/proc`: the
+scheduler state, then the stack (with `--stacks`) or the wait channel. Only the kernel can say a stack is unreliable.
 Reading every thread costs about 20 us per thread (1.27 s with 64,000 threads on a 4-vCPU guest), so the reads are
 spaced to take at most 10% of one CPU, and between two reads the last one stands in. The first read of a new
 transition is never delayed.

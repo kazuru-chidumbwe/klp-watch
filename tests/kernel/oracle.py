@@ -414,10 +414,59 @@ def check_blocked(kmsg, watch, mode, patch, function):
         raise Fail("blocked-identity", f"kernel's holders {sorted(holders)} not among klp-watch's {sorted(tids)}")
     if not reports[-1]["tasks"] == []:
         raise Fail("blocked-released", "no final blocked record with an empty task list after the release")
+    notes = check_holds(kmsg, named, mode, holders, function, kernel_has(HOLD_FUNCTION) if mode == "ebpf" else False)
     # A task klp-watch saw unswitched may switch on its own (on return to user space) before the kernel's next
     # attempt, so the kernel never names it: reported, not failed.
     stray = sorted(tids - set(kernel))
-    return [f"holders={sorted(holders)} reported={sorted(tids)}" + (f" not-in-kernel-log={stray}" if stray else "")]
+    return [f"holders={sorted(holders)} reported={sorted(tids)}"
+            + (f" not-in-kernel-log={stray}" if stray else "")] + notes
+
+
+# klp_try_switch_task's reasons, as it logs them, in klp-watch's words.
+KERNEL_REASON = {"is running": "running", "has an unreliable stack": "unreliable_stack"}
+HOLD_REASONS = ("running", "sleeping_in", "unreliable_stack", "unknown")
+
+
+def kernel_verdicts(kmsg):
+    """Every (reason, function) the kernel logged for each pid when it could not switch it."""
+    out = {}
+    for _, _, _, msg in kmsg:
+        m = SWITCH_LINE.match(msg)
+        if m:
+            v = ("sleeping_in", m["fn"]) if m["fn"] else (KERNEL_REASON[m["why"]], None)
+            out.setdefault(int(m["pid"]), set()).add(v)
+    return out
+
+
+def check_holds(kmsg, named, mode, holders, function, kernel_source):
+    """Why each reported task holds the transition. Every task carries a reason from klp-watch's set. A reason
+    marked as the kernel's must be one the kernel itself logged for that task. With eBPF on a kernel that has
+    klp_check_and_switch_task (kernel_source), a task the kernel found sleeping on `function` must be reported with
+    that reason and function, from the kernel; elsewhere every reason is inferred, and how often the inference
+    named the function is reported, not failed."""
+    verdicts = kernel_verdicts(kmsg)
+    tasks = [t for r in named for t in r["tasks"]]
+    for t in tasks:
+        h = t.get("hold")
+        if not h or h.get("reason") not in HOLD_REASONS or h.get("source") not in ("kernel", "inferred"):
+            raise Fail("hold-shape", f"task {t['tid']} has no valid hold: {h}")
+        if h["source"] == "kernel":
+            if not kernel_source:
+                raise Fail("hold-source", f"task {t['tid']}: a kernel reason without the kernel probes ({mode})")
+            got = (h["reason"], h.get("function"))
+            if got not in verdicts.get(t["tid"], set()):
+                raise Fail("hold-kernel", f"task {t['tid']}: {got} is not among the kernel's own reasons "
+                                          f"{sorted(verdicts.get(t['tid'], set()), key=str)}")
+    on_fn = [t for t in tasks if t["tid"] in holders]
+    exact = [t for t in on_fn if t["hold"]["reason"] == "sleeping_in" and t["hold"].get("function") == function]
+    if kernel_source and not any(t["hold"]["source"] == "kernel" for t in exact):
+        raise Fail("hold-reason", f"no report gave the kernel's reason (sleeping in {function}) for "
+                                  f"{sorted(holders)}: {[t['hold'] for t in on_fn]}")
+    by_source = {}
+    for t in tasks:
+        by_source[t["hold"]["source"]] = by_source.get(t["hold"]["source"], 0) + 1
+    return [f"hold sources {dict(sorted(by_source.items()))}; holder reports naming {function}: "
+            f"{len(exact)} of {len(on_fn)}"]
 
 
 def check_quiet(kmsg, watch, mode):
@@ -442,6 +491,23 @@ EXPECTED_PROBES = sorted([("k", "klp_enable_patch"), ("r", "klp_enable_patch"), 
                           ("k", "klp_start_transition"), ("k", "klp_try_complete_transition"),
                           ("k", "klp_complete_transition"), ("k", "klp_force_transition"),
                           ("k", "klp_reverse_transition"), ("k", "klp_cancel_transition")])
+# The hold probes (klp-watch-common HOLD_PROBES): the entry and return of the function in which the kernel decides
+# whether a task can switch. Expected wherever the running kernel has that function (mainline 5.15 and older switch
+# tasks without it, and klp-watch infers the reason there).
+HOLD_FUNCTION = "klp_check_and_switch_task"
+HOLD_PROBES = [("k", HOLD_FUNCTION), ("r", HOLD_FUNCTION)]
+
+
+def kernel_has(function, kallsyms="/proc/kallsyms"):
+    """The running kernel has a symbol named `function` (names are listed even where addresses are hidden)."""
+    with open(kallsyms, encoding="utf-8", errors="replace") as f:
+        return any(line.split()[2:3] == [function] for line in f)
+
+
+def expected_probes(kallsyms="/proc/kallsyms"):
+    return sorted(EXPECTED_PROBES + (HOLD_PROBES if kernel_has(HOLD_FUNCTION, kallsyms) else []))
+
+
 # Kernel kprobe flags that mean the probe is registered but does not fire.
 DEAD_FLAGS = ("[DISABLED]", "[GONE]")
 
@@ -477,7 +543,7 @@ def entry_probe(name, endbr):
     return m.group(1)
 
 
-def check_probes(watch, mode, before, during, after, endbr):
+def check_probes(watch, mode, before, during, after, endbr, expected=EXPECTED_PROBES):
     """The kernel's own list of kprobes against what klp-watch said it attached: in eBPF mode exactly the expected
     probes, live, at each function's entry, while klp-watch runs; none in polling mode; none left once it has
     stopped. endbr: the functions whose entry the kernel moves past an ENDBR64 (lib.sh entry_endbr)."""
@@ -490,15 +556,15 @@ def check_probes(watch, mode, before, during, after, endbr):
             raise Fail("mode", f"polling mode: kernel kprobes {during}, probe records {len(records)}")
     else:
         got = sorted((t, entry_probe(fn, endbr)) for t, fn, _ in during)
-        if got != EXPECTED_PROBES:
-            missing = sorted(set(EXPECTED_PROBES) - set(got))
-            extra = sorted(set(got) - set(EXPECTED_PROBES)) or [p for p in got if got.count(p) > 1]
+        if got != expected:
+            missing = sorted(set(expected) - set(got))
+            extra = sorted(set(got) - set(expected)) or [p for p in got if got.count(p) > 1]
             raise Fail("probe-kernel", f"kernel's kprobe list: missing {missing}, extra or repeated {extra}")
         dead = [(t, fn, fl) for t, fn, fl in during if any(d in fl for d in DEAD_FLAGS)]
         if dead:
             raise Fail("probe-state", f"registered but not firing: {dead}")
         said = sorted(("r" if r["on_return"] else "k", r["function"]) for r in records if r["attached"])
-        if said != EXPECTED_PROBES or len(records) != len(EXPECTED_PROBES):
+        if said != expected or len(records) != len(expected):
             raise Fail("probe-records", f"klp-watch reported {said} attached of {len(records)} probe records; "
                                         f"the kernel lists {got}")
     if after:
@@ -749,6 +815,43 @@ def k2_cases():
               ("enable-failed: entry before insmod", failed(edit(lambda w: w[2].update(ts_ns=20_000_000))), "timing"),
               ("enable-failed: still reported present", failed(edit(lambda w: w.pop(5))), "sysfs"),
               ("enable-failed: polling printed events", failed(ew, mode="noebpf"), "mode")]
+
+    # Probes on a kernel with klp_check_and_switch_task: the hold probes are expected too.
+    with_hold = sorted(EXPECTED_PROBES + HOLD_PROBES)
+    hrec = [{"event": "probe", "function": fn, "program": "p", "on_return": t == "r", "attached": True}
+            for t, fn in with_hold]
+    hdur = [(t, fn + "+0x0", "[FTRACE]") for t, fn in with_hold]
+    cases += [("probes: with hold probes", lambda: check_probes([start] + hrec + [stop(0)], "ebpf", [], hdur, [], set(),
+                                                                 with_hold), None),
+              ("probes: hold probes expected, not attached",
+               lambda: check_probes(pw, "ebpf", [], during, [], set(), with_hold), "probe-kernel")]
+
+    # Why tasks hold the transition: the kernel logged pid 40 sleeping on busymod_work_func, then running.
+    fn = "busymod_work_func"
+    hk = [(0, 0, 0, f"livepatch: klp_try_switch_task: kworker/0:1:40 is sleeping on function {fn}"),
+          (0, 0, 0, "livepatch: klp_try_switch_task: kworker/0:1:40 is running")]
+
+    def task(tid, reason, function=None, source="kernel"):
+        h = {"reason": reason, "source": source}
+        if function:
+            h["function"] = function
+        return {"tid": tid, "pid": tid, "comm": "kworker/0:1", "hold": h}
+
+    def holds(tasks, mode="ebpf", kernel_source=True):
+        return lambda: check_holds(hk, [{"event": "blocked", "patch": p, "tasks": tasks}], mode, {40}, fn,
+                                   kernel_source)
+    cases += [("holds: kernel reason matches", holds([task(40, "sleeping_in", fn)]), None),
+              ("holds: kernel says running, also logged", holds([task(40, "sleeping_in", fn), task(40, "running")]),
+               None),
+              ("holds: polling, inferred", holds([task(40, "unknown", source="inferred")], "noebpf", False), None),
+              ("holds: kernel source claimed without probes",
+               holds([task(40, "sleeping_in", fn)], "noebpf", False), "hold-source"),
+              ("holds: wrong function", holds([task(40, "sleeping_in", "other_func")]), "hold-kernel"),
+              ("holds: unreliable stack never logged", holds([task(40, "unreliable_stack")]), "hold-kernel"),
+              ("holds: only inferred where the kernel could say",
+               holds([task(40, "sleeping_in", fn, "inferred")]), "hold-reason"),
+              ("holds: no hold", holds([{"tid": 40, "pid": 40, "comm": "k"}]), "hold-shape"),
+              ("holds: unknown reason word", holds([task(40, "stuck")]), "hold-shape")]
     return cases
 
 
@@ -979,7 +1082,7 @@ def main():
     if a.cmd == "self-test":
         return self_test()
     if a.cmd == "probe-functions":
-        print(" ".join(sorted({fn for _, fn in EXPECTED_PROBES})))
+        print(" ".join(sorted({fn for _, fn in expected_probes()})))
         return 0
     if a.cmd == "clock-steady":
         ok, ppm = clock_steady(wait_s=a.wait)
@@ -997,7 +1100,8 @@ def main():
             if not a.endbr:
                 raise SystemExit("probes needs --endbr (lib.sh entry_endbr)")
             notes = check_probes(read_watch(a.watch), a.mode, read_kprobes(a.kprobes_before),
-                                 read_kprobes(a.kprobes_during), read_kprobes(a.kprobes_after), read_endbr(a.endbr))
+                                 read_kprobes(a.kprobes_during), read_kprobes(a.kprobes_after), read_endbr(a.endbr),
+                                 expected_probes())
         elif a.cmd == "ring":
             notes = check_ring(read_watch(a.watch), a.runs, a.ring_bytes)
         elif a.cmd == "reconcile":

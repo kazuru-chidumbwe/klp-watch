@@ -7,6 +7,7 @@
 
 use std::{fs, path::Path};
 
+use klp_watch_common::{EADDRINUSE, EBUSY, EINVAL, HoldEntry};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +131,53 @@ pub fn infer_hold(t: &Task, patch: &str, patched: &[String]) -> Hold {
         Some(f) => hold(HoldReason::SleepingIn, Some(f)),
         None => hold(HoldReason::Unknown, None),
     }
+}
+
+/// The reason the kernel gave for not switching a task, from what `klp_check_and_switch_task` returned on its last
+/// try, as the hold probes record it. None for a value the kernel does not return there.
+pub fn kernel_hold(e: &HoldEntry) -> Option<Hold> {
+    let (reason, function) = match -e.ret {
+        EBUSY => (HoldReason::Running, None),
+        EINVAL => (HoldReason::UnreliableStack, None),
+        EADDRINUSE => {
+            let end = e
+                .function
+                .iter()
+                .position(|&b| b == 0)
+                .unwrap_or(e.function.len());
+            let name = String::from_utf8_lossy(&e.function[..end]).into_owned();
+            (HoldReason::SleepingIn, (!name.is_empty()).then_some(name))
+        }
+        _ => return None,
+    };
+    Some(Hold {
+        reason,
+        function,
+        source: HoldSource::Kernel,
+    })
+}
+
+/// Give each task the reason the kernel recorded on its last try to switch it, where there is one. `lookup` gives
+/// the record for a thread id; a record older than `since_ns` (CLOCK_MONOTONIC, the start of this transition)
+/// belongs to an earlier one and is ignored. The kernel tries every unswitched task about once a second, so a task
+/// still holding the transition has a fresh record. Returns how many tasks got the kernel's reason.
+pub fn apply_kernel_holds(
+    tasks: &mut [Task],
+    since_ns: u64,
+    lookup: impl Fn(u32) -> Option<HoldEntry>,
+) -> usize {
+    let mut n = 0;
+    for t in tasks.iter_mut() {
+        if let Some(h) = lookup(t.tid)
+            .filter(|e| e.ts_ns >= since_ns)
+            .as_ref()
+            .and_then(kernel_hold)
+        {
+            t.hold = Some(h);
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Give every task without a reason the inferred one. A reason the kernel gave is kept.
@@ -364,6 +412,83 @@ impl BlockTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(ts_ns: u64, ret: i32, function: &str) -> HoldEntry {
+        let mut e = HoldEntry {
+            ts_ns,
+            ret,
+            _pad: 0,
+            function: [0; klp_watch_common::HOLD_FUNCTION_LEN],
+        };
+        e.function[..function.len()].copy_from_slice(function.as_bytes());
+        e
+    }
+
+    #[test]
+    fn kernel_hold_maps_each_return_value() {
+        let h = |ret, f| kernel_hold(&entry(1, ret, f)).map(|h| (h.reason, h.function, h.source));
+        assert_eq!(
+            h(-16, ""),
+            Some((HoldReason::Running, None, HoldSource::Kernel))
+        );
+        assert_eq!(
+            h(-22, ""),
+            Some((HoldReason::UnreliableStack, None, HoldSource::Kernel))
+        );
+        assert_eq!(
+            h(-98, "cmdline_proc_show"),
+            Some((
+                HoldReason::SleepingIn,
+                Some("cmdline_proc_show".into()),
+                HoldSource::Kernel
+            ))
+        );
+        // The name was not readable: still the kernel's reason, without a name.
+        assert_eq!(
+            h(-98, ""),
+            Some((HoldReason::SleepingIn, None, HoldSource::Kernel))
+        );
+        assert_eq!(h(0, ""), None);
+        assert_eq!(h(-11, ""), None);
+        // A name filling the whole buffer, with no NUL, is taken whole.
+        let mut e = entry(1, -98, "");
+        e.function = [b'f'; klp_watch_common::HOLD_FUNCTION_LEN];
+        assert_eq!(
+            kernel_hold(&e).unwrap().function.unwrap().len(),
+            klp_watch_common::HOLD_FUNCTION_LEN
+        );
+    }
+
+    #[test]
+    fn apply_kernel_holds_ignores_older_transitions_and_explain_keeps_the_result() {
+        let task = |tid, state: &str| Task {
+            pid: tid,
+            tid,
+            run_state: state.into(),
+            wchan: "0".into(),
+            ..Default::default()
+        };
+        let mut tasks = vec![task(10, "S"), task(11, "S"), task(12, "R")];
+        let n = apply_kernel_holds(&mut tasks, 1_000, |tid| match tid {
+            10 => Some(entry(1_500, -98, "meminfo_proc_show")),
+            11 => Some(entry(999, -22, "")), // before this transition began
+            _ => None,
+        });
+        assert_eq!(n, 1);
+        explain(&mut tasks, "p", &[]);
+        let got: Vec<_> = tasks.iter().map(|t| t.hold.clone().unwrap()).collect();
+        assert_eq!(got[0].reason, HoldReason::SleepingIn);
+        assert_eq!(got[0].function.as_deref(), Some("meminfo_proc_show"));
+        assert_eq!(got[0].source, HoldSource::Kernel);
+        assert_eq!(
+            (got[1].reason.clone(), got[1].source.clone()),
+            (HoldReason::Unknown, HoldSource::Inferred)
+        );
+        assert_eq!(
+            (got[2].reason.clone(), got[2].source.clone()),
+            (HoldReason::Running, HoldSource::Inferred)
+        );
+    }
 
     fn paced_fixture() -> (std::cell::Cell<u64>, Vec<Task>) {
         let t = Task {
