@@ -425,7 +425,11 @@ fn status_round(
     let now = now_secs();
     let patches = status::read_patches(Path::new(SYSFS));
     if let Ok(Some(list)) = &patches {
-        clock.since = status::transition_since(&clock.since, list, now);
+        // With eBPF a new transition's age counts from the kernel's start of it, not from this round.
+        let kernel_start = out.counters.transitions.kernel_start_ns().map(|start| {
+            now.saturating_sub(clock::monotonic_ns().saturating_sub(start) / 1_000_000_000)
+        });
+        clock.since = status::transition_since_from(&clock.since, list, now, kernel_start);
     }
     // Progress of a running transition: the tasks not yet in its target state.
     out.counters.transitions.tasks_pending = match &patches {

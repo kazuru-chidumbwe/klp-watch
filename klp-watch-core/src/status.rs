@@ -215,10 +215,24 @@ pub fn transition_since(
     patches: &[Patch],
     now: u64,
 ) -> BTreeMap<String, u64> {
+    transition_since_from(previous, patches, now, None)
+}
+
+/// As [`transition_since`], but a transition seen for the first time is dated from `kernel_start` (Unix seconds)
+/// when the agent knows when the kernel started it (eBPF), rather than from this check. The kernel runs one
+/// transition at a time, so the running one is the patch newly seen in transition. A start later than `now` is
+/// not taken.
+pub fn transition_since_from(
+    previous: &BTreeMap<String, u64>,
+    patches: &[Patch],
+    now: u64,
+    kernel_start: Option<u64>,
+) -> BTreeMap<String, u64> {
+    let new = kernel_start.filter(|s| *s <= now).unwrap_or(now);
     patches
         .iter()
         .filter(|p| p.transition == Some(true))
-        .map(|p| (p.name.clone(), *previous.get(&p.name).unwrap_or(&now)))
+        .map(|p| (p.name.clone(), *previous.get(&p.name).unwrap_or(&new)))
         .collect()
 }
 
@@ -797,6 +811,18 @@ mod tests {
             later.get("test_klp_callbacks_demo"),
             Some(&100),
             "the first sighting is kept"
+        );
+        // With the kernel's start known (eBPF), a new transition is dated from it; a known one keeps its date, and
+        // a start after this check is not taken.
+        let from_kernel = transition_since_from(&BTreeMap::new(), &patches, 100, Some(70));
+        assert_eq!(from_kernel.get("test_klp_callbacks_demo"), Some(&70));
+        assert_eq!(
+            transition_since_from(&first, &patches, 900, Some(800))["test_klp_callbacks_demo"],
+            100
+        );
+        assert_eq!(
+            transition_since_from(&BTreeMap::new(), &patches, 100, Some(101))["test_klp_callbacks_demo"],
+            100
         );
         let mut i = inputs(Ok(Some(patches)), vec![]);
         i.transition_since = later;

@@ -132,6 +132,16 @@ impl TransitionMetrics {
     }
 
     /// Take in one record. `ebpf` says where transitions come from: the kernel events, or sysfs.
+    /// With eBPF, the CLOCK_MONOTONIC time at which the kernel started the transition running now: its
+    /// `klp_init_transition`, or the `klp_reverse_transition` that turned it round. None without eBPF, or when no
+    /// transition is open.
+    pub fn kernel_start_ns(&self) -> Option<u64> {
+        self.open
+            .as_ref()
+            .filter(|o| o.patch.is_none())
+            .map(|o| o.start_ns)
+    }
+
     pub fn record(&mut self, r: &Record, ebpf: bool) {
         match r {
             Record::Klp {
@@ -310,6 +320,20 @@ mod tests {
         m.done
             .get(&(target.into(), result.into()))
             .map_or(0, |h| h.count)
+    }
+
+    #[test]
+    fn kernel_start_is_the_open_transitions_start() {
+        // With eBPF: the init event's time, then the reversal's, and none once the transition completes.
+        let mut m = feed(&[k("klp_init_transition", 5, Some("patched"))], true);
+        assert_eq!(m.kernel_start_ns(), Some(5_000_000));
+        m.record(&k("klp_reverse_transition", 9, None), true);
+        assert_eq!(m.kernel_start_ns(), Some(9_000_000));
+        m.record(&k("klp_complete_transition", 12, None), true);
+        assert_eq!(m.kernel_start_ns(), None);
+        // Without eBPF the kernel's start is not known.
+        let m = feed(&[s("p", 5, "0", "1", true)], false);
+        assert_eq!(m.kernel_start_ns(), None);
     }
 
     #[test]
