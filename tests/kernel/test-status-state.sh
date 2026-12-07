@@ -32,7 +32,7 @@ as_nobody status --json --stall-after 1 > "$KLPW_WORK/nobody-1.json"; rc1=$?
 sleep 2
 as_nobody status --json --stall-after 1 > "$KLPW_WORK/nobody-2.json" 2> "$KLPW_WORK/nobody-2.err"; rc2=$?
 # Writable state (control): the same two runs as root with its own state file.
-as_root() { "$D/klp-watch" status --json --stall-after 1 --state "$D/state.json"; }
+as_root() { "$D/klp-watch" status --json --stall-after 1 --state "$D/state.json" --agent-state "$D/no-agent.json"; }
 as_root > "$KLPW_WORK/root-1.json"; rr1=$?
 sleep 2
 as_root > "$KLPW_WORK/root-2.json"; rr2=$?

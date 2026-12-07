@@ -171,7 +171,8 @@ watch_start() {
 	if [ "$KLPW_MODE" = ebpf ]; then
 		"$KLPW_BIN" --poll-ms 100 --blocked-after-ms 500 "$@" > "$out" 2> "$KLPW_WORK/watch.stderr" &
 	else
-		"$KLPW_BIN" agent --no-ebpf --no-priority --status-every 1 --poll-ms 100 --blocked-after-ms 500 "$@" \
+		"$KLPW_BIN" agent --no-ebpf --no-priority --status-every 1 --poll-ms 100 --blocked-after-ms 500 \
+			--state "$KLPW_WORK/agent-state.json" "$@" \
 			> "$out" 2> "$KLPW_WORK/watch.stderr" &
 	fi
 	WATCH_PID=$!
