@@ -17,6 +17,7 @@ H=klp_watch_transition_duration_seconds
 value() { local v; v=$(awk -v k="$1" '$1 == k {print $2}' "$TF"); echo "${v:-0}"; }
 count() { value "${H}_count{target=\"$1\",result=\"$2\"}"; }
 pending() { value klp_watch_transition_tasks_pending; }
+pending_held() { [ "$(pending)" -gt 0 ] 2>/dev/null; }
 counts() { grep "^${H}_count" "$TF" | tr '\n' ' '; }
 
 noebpf=
@@ -35,7 +36,7 @@ load_mod $BUSY block_transition=1
 load_lp_nowait $P
 sleep 1
 lp_in_transition $P || probe_skip "the transition completed before it could be held"
-loop_until 3 test "$(pending)" -gt 0 || fail "pending: the gauge stayed 0 while the transition was held"
+loop_until 3 pending_held || fail "pending: the gauge stayed 0 while the transition was held"
 # Without eBPF the agent times the patching phase from its own polls, so hold it well past the 1 s bucket the check
 # below reads: disabling as soon as the gauge rose left it at 1.0-1.1 s, either side of that bucket.
 sleep 2

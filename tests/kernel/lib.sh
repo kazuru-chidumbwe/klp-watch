@@ -65,6 +65,7 @@ lp_settled()  { [ "$(cat "$LP/$1/transition" 2>/dev/null)" = 0 ]; }
 lp_in_transition() { [ "$(cat "$LP/$1/transition" 2>/dev/null)" = 1 ]; }
 mod_loaded()  { [ -d "/sys/module/$1" ]; }
 mod_gone()    { [ ! -e "/sys/module/$1" ]; }
+mod_unreferenced() { [ "$(cat "/sys/module/$1/refcnt" 2>/dev/null)" = 0 ]; }
 mod_coming()  { [ "$(cat "/sys/module/$1/initstate" 2>/dev/null)" = coming ]; }
 
 # ---- the kernel's own record ----
@@ -108,7 +109,7 @@ disable_lp_nowait() { log "disable $1"; echo 0 > "$LP/$1/enabled"; }
 disable_lp() { disable_lp_nowait "$1"; loop_until 60 lp_gone "$1" || fail "setup: $1 not removed from $LP"; }
 unload_mod() {
 	log "rmmod $1"
-	loop_until 30 test "$(cat "/sys/module/$1/refcnt" 2>/dev/null)" = 0 || fail "setup: $1 still referenced"
+	loop_until 30 mod_unreferenced "$1" || fail "setup: $1 still referenced"
 	rmmod "$1" || fail "setup: rmmod $1 failed"
 	loop_until 10 mod_gone "$1" || fail "setup: $1 still in /sys/module"
 }
