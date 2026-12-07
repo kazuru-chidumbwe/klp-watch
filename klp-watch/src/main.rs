@@ -15,6 +15,7 @@ use klp_watch_core::{
     record::{self, Record},
     sysfs::{self, Snapshot},
     tasks::{self, BlockTracker},
+    transitions::TransitionMetrics,
 };
 use log::{debug, warn};
 use tokio::{
@@ -318,7 +319,13 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     };
 
-    let mut out = |r: &Record| emit(r);
+    // Every record also passes through the transition tracker, which knows when the kernel started the running
+    // transition (for the window of the kernel's hold verdicts, `tasks::holds_since`).
+    let kernel = std::cell::RefCell::new(TransitionMetrics::default());
+    let mut out = |r: &Record| {
+        kernel.borrow_mut().record(r, true);
+        emit(r)
+    };
     // The object loads before the first line, so a run without root prints only the error.
     let mut probes = Vec::new();
     let mut tracer = Tracer::load(&mut |r: &Record| probes.push(r.clone()))?;
@@ -360,7 +367,13 @@ async fn main() -> anyhow::Result<()> {
                 let stacks = opts.stacks;
                 let now = clock::monotonic_ns();
                 if let Some(mut rep) = tracker.poll(now, transition, || tasks::scan(Path::new(PROC), stacks)) {
-                    tracer.kernel_holds(&mut rep.tasks, now.saturating_sub(rep.transition_ms * 1_000_000));
+                    let since = tasks::holds_since(
+                        now,
+                        rep.transition_ms,
+                        kernel.borrow().kernel_start_ns(),
+                        opts.poll_ms * 1_000_000,
+                    );
+                    tracer.kernel_holds(&mut rep.tasks, since);
                     let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
                     tasks::explain(&mut rep.tasks, &rep.patch, &patched);
                     out(&Record::Blocked {

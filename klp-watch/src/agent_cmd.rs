@@ -596,7 +596,13 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 let now = clock::monotonic_ns();
                 if let Some(mut rep) = blocked.poll(now, transition, scan) {
                     if let Some(t) = tracer.as_ref() {
-                        t.kernel_holds(&mut rep.tasks, now.saturating_sub(rep.transition_ms * 1_000_000));
+                        let since = tasks::holds_since(
+                            now,
+                            rep.transition_ms,
+                            out.counters.transitions.kernel_start_ns(),
+                            o.poll_ms * 1_000_000,
+                        );
+                        t.kernel_holds(&mut rep.tasks, since);
                     }
                     let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
                     tasks::explain(&mut rep.tasks, &rep.patch, &patched);
