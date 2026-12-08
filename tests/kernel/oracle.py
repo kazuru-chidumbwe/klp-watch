@@ -1074,7 +1074,10 @@ def self_test():
                 failures.append(f"{label}: failed at {e.check}, expected {want or 'a pass'}")
     for f in failures:
         print("FAIL", f)
-    n = len(cases) + 21 + len(k2)
+    # The inline checks above: failed-enable 1, quiet 2, reconcile 2, clock calibration 2, clock source 2, slide 1,
+    # median 1, read_clock 1, drift_ppm 2, enable window 3, reversal line 2, switch line 3.
+    inline = 22
+    n = len(cases) + inline + len(k2)
     print(f"self-test: {n - len(failures)} of {n} cases behave")
     return 1 if failures else 0
 
