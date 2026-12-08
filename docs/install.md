@@ -8,7 +8,7 @@ as a user with sudo.
 ## 1. Download and check
 
 ```bash
-V=0.4.0
+V=0.4.1
 R=https://github.com/kazuru-chidumbwe/klp-watch/releases/download/v$V
 # a package (pick the one for your distribution) and its checksums
 curl -fLO $R/klp-watch_$V-1_amd64.deb      # Debian, Ubuntu

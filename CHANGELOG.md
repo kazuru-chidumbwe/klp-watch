@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1 (2026-12-08)
+
+- The release workflow names the repository when it creates the draft release. In 0.4.0 it ran
+  `gh release create` outside the checkout, where that failed, so the v0.4.0 tag has no release files. The program
+  is the same as in 0.4.0 apart from its version number.
+
 ## 0.4.0 (2026-12-08)
 
 - Blocked-task records say why each task holds the transition: running, sleeping in a function the transition

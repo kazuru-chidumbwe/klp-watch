@@ -71,7 +71,7 @@ jobs:
         run: |
           awk -v v="$V" '$0 ~ "^## " v "( |$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           cd "$RUNNER_TEMP/dist"
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "klp-watch $V" \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "klp-watch $V" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             "klp-watch-$V-x86_64-linux.tar.gz" SHA256SUMS \
             "klp-watch_$V-1_amd64.deb" "klp-watch-$V-1.x86_64.rpm" SHA256SUMS-packages \
