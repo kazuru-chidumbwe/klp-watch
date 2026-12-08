@@ -205,7 +205,9 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           tar -C "$RUNNER_TEMP/bin" -xzf "$RUNNER_TEMP"/dist/klp-watch-*-x86_64-linux.tar.gz
-          install -m 0755 "$(find "$RUNNER_TEMP/bin" -type f -name klp-watch | head -1)" "$RUNNER_TEMP/klp-watch"
+          b=$(find "$RUNNER_TEMP/bin" -type f -path '*/bin/klp-watch')
+          [ -n "$b" ] && [ "$(printf '%s\n' "$b" | wc -l)" = 1 ] || { echo "expected one bin/klp-watch in the tarball: $b" >&2; exit 1; }
+          install -m 0755 "$b" "$RUNNER_TEMP/klp-watch"
           "$RUNNER_TEMP/klp-watch" --version
       - name: KVM and QEMU
         run: |
