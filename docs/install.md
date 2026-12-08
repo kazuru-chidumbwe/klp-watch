@@ -126,8 +126,15 @@ the unit.
 - Grafana dashboard: `/usr/share/klp-watch/grafana/klp-watch.json` (`contrib/grafana/`).
 - Wazuh: `/usr/share/klp-watch/wazuh/` (`contrib/wazuh/`).
 
-[TBD (task P4): distribution notes found while walking this guide on fresh Ubuntu, Rocky Linux and openSUSE Leap
-guests.]
+**Distribution notes.** These steps are tested on Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Rocky Linux 9
+and openSUSE Leap 15.6.
+
+- Ubuntu 22.04 and Debian 12: `systemctl show -p FragmentPath klp-watch.service` names
+  `/lib/systemd/system/klp-watch.service`. On these releases `/lib` is `/usr/lib`, so it is the package's unit.
+- openSUSE: the packages are not signed (the attestation in step 1 is the check), hence `--allow-unsigned-rpm`.
+  zypper may also print warnings about repository metadata; they concern its repositories, not the package.
+- None of the packages creates `/var/lib/prometheus/node-exporter`. Without that folder the units write no metrics
+  file; install node_exporter first, or point `--textfile` at its folder as in step 4.
 
 ## 6. Before you rely on it
 
@@ -161,13 +168,15 @@ units, the drop-in or the monitoring side.
    the drop-in gives the agent:
 
    ```bash
-   sudo klp-watch agent --notify-test --webhook-file /etc/klp-watch/webhooks --mail-to ops@example.org
+   sudo klp-watch agent --notify-test --webhook-file /etc/klp-watch/webhooks
    echo $?
    ```
 
-   Each target gets a line, `sent` or `failed` with the reason (the webhook's URL is never printed), and the exit
-   status is 0 only when every target accepted the message. Check that it arrived: the message says
-   "[OK] <host>: klp-watch test notification; no action needed". This test runs outside the unit; the unit's
+   If the drop-in also sends mail, add the same `--mail-to` address; mail goes through `/usr/sbin/sendmail`, so on a
+   host without it the mail target fails. Each target gets a line, `sent` or `failed` with the reason (the webhook's
+   URL is never printed), and the exit status is 0 only when every target accepted the message. Check that it
+   arrived: in Slack, Teams and mail it reads "[OK] <host>: klp-watch test notification; no action needed", and a
+   generic webhook receives the alert as JSON with `"code":"notify-test"`. This test runs outside the unit; the unit's
    own network access comes from the drop-in (`PrivateNetwork=no`), and a send the agent cannot make is logged in
    the journal as `notify ... failed`.
 7. **Wazuh** (agent with its JSON log). `sudo tail -n 3 /var/log/klp-watch/events.jsonl` shows JSON lines. On the
@@ -189,8 +198,23 @@ it replaces it, and rpm saves the new file next to it as `.rpmnew`.
 **Tarball.** Repeat steps 1 and 2 with the new version, then `sudo systemctl restart klp-watch.service` (the timer
 picks up the new binary at its next run).
 
-[TBD (F2, lab KW-059p): moving from a 0.3.1 tarball install to the 0.4.0 package: which hand-installed files to
-remove first, from the upgrade tested on seven distributions.]
+**From a tarball install to the package** (for example from 0.3.1, which had no package). Install the package as in
+step 2. A running agent is restarted on the packaged binary, but your units in `/etc/systemd/system` still win over
+the package's in `/usr/lib/systemd/system`, so later releases would change the binary and never the unit. Hand the
+units over to the package:
+
+```bash
+sudo systemctl disable --now klp-watch.service      # or klp-watch-status.timer, whichever you run
+sudo rm -f /etc/systemd/system/klp-watch.service \
+	/etc/systemd/system/klp-watch-status.service /etc/systemd/system/klp-watch-status.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now klp-watch.service       # now the package's unit
+systemctl show -p FragmentPath klp-watch.service    # /usr/lib/systemd/system/klp-watch.service
+```
+
+Your drop-in in `/etc/systemd/system/klp-watch.service.d/` applies to the package's unit as well: keep it if you
+use notifications, delete the folder if not. `/etc/klp-watch/webhooks` is yours and stays. The package takes over
+`/etc/logrotate.d/klp-watch` and keeps its content.
 
 ## Remove
 

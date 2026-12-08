@@ -7,7 +7,9 @@
   kernel's own verdict from its last attempt to switch the task (`klp_check_and_switch_task`); without it, it is
   inferred from `/proc` and marked `"source":"inferred"`.
 - Packages: a .deb and an .rpm built from the release tarball, installed, run and removed in Debian 12 and 13,
-  Ubuntu 22.04 and 24.04, Rocky Linux 9 and openSUSE Leap 15.6 by CI on every change.
+  Ubuntu 22.04 and 24.04, Rocky Linux 9 and openSUSE Leap 15.6 by CI on every change. Removing a package leaves
+  only data behind (the JSON log and the metrics file): it owns its folders and removes `/run/klp-watch`.
+  `docs/install.md` shows how to move a tarball install's units over to the package.
 - Releases are built by GitHub Actions from a tag, as a draft, with the toolchains pinned in
   `scripts/toolchain.env` (Rust 1.100.1, nightly-2026-11-28 for the eBPF object, bpf-linker 0.13.0). The tarball
   carries a `BUILDINFO` file naming the commit and the exact compilers. Two builds of one commit in two different

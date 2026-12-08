@@ -50,7 +50,8 @@ case $fam in
 	dnf) dnf remove -y -q klp-watch > /tmp/remove.log 2>&1 ;;
 	zypper) zypper --non-interactive -q remove klp-watch > /tmp/remove.log 2>&1 ;;
 esac || { cat /tmp/remove.log; echo "FAIL remove"; exit 1; }
-for f in /usr/bin/klp-watch /usr/lib/systemd/system/klp-watch.service /usr/share/klp-watch/grafana/klp-watch.json; do
+for f in /usr/bin/klp-watch /usr/lib/systemd/system/klp-watch.service /usr/share/klp-watch/grafana/klp-watch.json \
+	/usr/share/klp-watch /usr/share/doc/klp-watch; do
 	[ ! -e $f ] || { echo "FAIL left after remove: $f"; exit 1; }
 done
 if [ "$fam" = deb ]; then

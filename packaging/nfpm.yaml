@@ -21,6 +21,25 @@ description: |-
   an alerting agent with Prometheus metrics, or an event trace, with or without eBPF.
 
 contents:
+  # The package owns its own folders, so a removal takes them away (rpm leaves folders it does not own).
+  - dst: /usr/share/klp-watch
+    type: dir
+    file_info: {mode: 0755}
+  - dst: /usr/share/klp-watch/systemd
+    type: dir
+    file_info: {mode: 0755}
+  - dst: /usr/share/klp-watch/prometheus
+    type: dir
+    file_info: {mode: 0755}
+  - dst: /usr/share/klp-watch/grafana
+    type: dir
+    file_info: {mode: 0755}
+  - dst: /usr/share/klp-watch/wazuh
+    type: dir
+    file_info: {mode: 0755}
+  - dst: /usr/share/doc/klp-watch
+    type: dir
+    file_info: {mode: 0755}
   - src: ${KLPW_ROOT}/bin/klp-watch
     dst: /usr/bin/klp-watch
     file_info: {mode: 0755}
