@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-08)
 
 - Blocked-task records say why each task holds the transition: running, sleeping in a function the transition
   changes (named), an unreliable stack (only the kernel can say this), or unknown. With eBPF the reason is the
