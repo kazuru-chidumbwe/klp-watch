@@ -97,3 +97,8 @@ scripts:
   postinstall: ${KLPW_PKG}/postinstall.sh
   preremove: ${KLPW_PKG}/preremove.sh
   postremove: ${KLPW_PKG}/postremove.sh
+
+rpm:
+  # nfpm writes the build machine's host name into the rpm header unless told otherwise; a fixed name keeps the .rpm
+  # byte for byte the same wherever it is built.
+  buildhost: klp-watch

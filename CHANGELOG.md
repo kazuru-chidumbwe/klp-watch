@@ -5,6 +5,8 @@
 - The release workflow names the repository when it creates the draft release. In 0.4.0 it ran
   `gh release create` outside the checkout, where that failed, so the v0.4.0 tag has no release files. The program
   is the same as in 0.4.0 apart from its version number.
+- The .rpm names a fixed build host (`klp-watch`) instead of the build machine's host name, so it too is byte for
+  byte the same wherever it is built, as the tarball and the .deb already were.
 
 ## 0.4.0 (2026-12-08)
 
