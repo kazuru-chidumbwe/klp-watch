@@ -195,7 +195,7 @@ remove first, from the upgrade tested on seven distributions.]
 ## Remove
 
 **Package.** `sudo apt purge klp-watch`, `sudo dnf remove klp-watch` or `sudo zypper remove klp-watch`. The units
-are stopped and disabled first.
+are stopped and disabled first, and the transition clock in `/run/klp-watch` is removed.
 
 **Tarball.**
 
@@ -204,7 +204,7 @@ sudo systemctl disable --now klp-watch.service klp-watch-status.timer
 sudo rm -f /etc/systemd/system/klp-watch.service /etc/systemd/system/klp-watch-status.service \
 	/etc/systemd/system/klp-watch-status.timer /etc/logrotate.d/klp-watch \
 	/usr/bin/klp-watch /usr/share/man/man1/klp-watch.1
-sudo rm -rf /etc/systemd/system/klp-watch.service.d
+sudo rm -rf /etc/systemd/system/klp-watch.service.d /run/klp-watch
 sudo systemctl daemon-reload
 ```
 

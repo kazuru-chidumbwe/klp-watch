@@ -72,8 +72,11 @@ kill -0 "$WATCH_PID" 2> /dev/null || fail "agent-alive: the agent exited while a
 # Two sends each (firing, resolution): curl gives up at 15 s (exit 28), sendmail is stopped at 30 s.
 n_curl() { grep -c 'notify generic target 1 failed: curl exit 28' "$ERR"; }
 n_mail() { grep -c 'notify mail failed: sendmail did not finish within 30 s' "$ERR"; }
-loop_until 25 test "$(n_curl)" -ge 2 || fail "webhook-limit: $(n_curl) of 2 webhook sends failed within 25 s: $(tail -c 300 "$ERR")"
-loop_until 40 test "$(n_mail)" -ge 2 || fail "mail-limit: $(n_mail) of 2 mail sends stopped within 40 s: $(tail -c 300 "$ERR")"
+# Each wait reads the count again on every try (a $(...) in loop_until's arguments would be read once).
+curl_done() { [ "$(n_curl)" -ge 2 ]; }
+mail_done() { [ "$(n_mail)" -ge 2 ]; }
+loop_until 25 curl_done || fail "webhook-limit: $(n_curl) of 2 webhook sends failed within 25 s: $(tail -c 300 "$ERR")"
+loop_until 40 mail_done || fail "mail-limit: $(n_mail) of 2 mail sends stopped within 40 s: $(tail -c 300 "$ERR")"
 ! grep -q 'secret-token-path' "$ERR" "$OUT" || fail "url-logged: the webhook URL appears in the agent's output"
 loop_until 5 sh -c "! pgrep -P $WATCH_PID > /dev/null" ||
 	fail "children-left: the agent still has child processes: $(pgrep -a -P "$WATCH_PID" | head -3)"

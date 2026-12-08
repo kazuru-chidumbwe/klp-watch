@@ -138,7 +138,10 @@ mod tests {
         fs::write(dir.path().join("going").join("enabled"), "1\n").unwrap();
         let s = read(dir.path()).unwrap();
         assert!(!s.contains_key("going"));
-        assert!(s.values().all(|p| !p.enabled.is_empty() && !p.transition.is_empty()));
+        assert!(
+            s.values()
+                .all(|p| !p.enabled.is_empty() && !p.transition.is_empty())
+        );
     }
 
     #[test]

@@ -235,12 +235,12 @@ fn mail_within(sendmail: &Path, message: &str, timeout: Duration) -> Result<(), 
         .stdout(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("run {}: {e}", sendmail.display()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(message.as_bytes()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("write to sendmail: {e}"));
-        }
+    if let Some(mut stdin) = child.stdin.take()
+        && let Err(e) = stdin.write_all(message.as_bytes())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("write to sendmail: {e}"));
     }
     // stdin is closed here (dropped above), so sendmail has the whole message; now wait for it, at most `timeout`.
     let deadline = std::time::Instant::now() + timeout;
@@ -540,11 +540,17 @@ fn notify_test(o: &Options, targets: &[Target]) -> anyhow::Result<()> {
     let mut results = Vec::new();
     for (i, t) in targets.iter().enumerate() {
         let label = format!("{} target {}", t.kind(), i + 1);
-        results.push((label, post(&o.curl, t.url(), &notify::webhook_body(t, &s, &host))));
+        results.push((
+            label,
+            post(&o.curl, t.url(), &notify::webhook_body(t, &s, &host)),
+        ));
     }
     if !o.mail_to.is_empty() {
         let label = format!("mail to {}", o.mail_to.join(", "));
-        results.push((label, mail(&o.sendmail, &notify::mail_message(&o.mail_to, &s, &host))));
+        results.push((
+            label,
+            mail(&o.sendmail, &notify::mail_message(&o.mail_to, &s, &host)),
+        ));
     }
     let failed = results.iter().filter(|(_, r)| r.is_err()).count();
     for (label, r) in &results {
@@ -559,7 +565,10 @@ fn notify_test(o: &Options, targets: &[Target]) -> anyhow::Result<()> {
             results.len()
         ));
     }
-    println!("notify-test: every target ({}) accepted the test message", results.len());
+    println!(
+        "notify-test: every target ({}) accepted the test message",
+        results.len()
+    );
     Ok(())
 }
 
@@ -785,12 +794,13 @@ mod tests {
     fn hung_sendmail_is_stopped() {
         let (dir, script) = fake_sendmail("hung", "exec sleep 60");
         let start = std::time::Instant::now();
-        let e = mail_within(&script, "To: x
-
-body
-", Duration::from_secs(1)).unwrap_err();
+        let e = mail_within(&script, "To: x\n\nbody\n", Duration::from_secs(1)).unwrap_err();
         assert!(e.contains("did not finish within 1 s"), "{e}");
-        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
         // Killed and reaped: its pid is gone (exec keeps the shell's pid for sleep).
         let pid = std::fs::read_to_string(dir.join("pid")).unwrap();
         assert!(!Path::new(&format!("/proc/{}", pid.trim())).exists());
@@ -835,7 +845,12 @@ body
         assert!(!e.contains("secret"), "{e}");
         // No target at all is an error, not a silent pass.
         let o = options(&["--notify-test"]);
-        assert!(notify_test(&o, &[]).unwrap_err().to_string().contains("no targets"));
+        assert!(
+            notify_test(&o, &[])
+                .unwrap_err()
+                .to_string()
+                .contains("no targets")
+        );
         std::fs::remove_dir_all(&ok_dir).unwrap();
         std::fs::remove_dir_all(&bad_dir).unwrap();
     }
@@ -846,7 +861,11 @@ body
         assert_eq!(s.alert.code, "notify-test");
         assert_eq!(s.alert.severity, Severity::Ok);
         assert_eq!(s.alert.patch, None);
-        assert!(s.alert.headline("h").starts_with("[OK] h: klp-watch test notification"));
+        assert!(
+            s.alert
+                .headline("h")
+                .starts_with("[OK] h: klp-watch test notification")
+        );
     }
 
     #[test]

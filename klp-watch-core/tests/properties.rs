@@ -451,7 +451,8 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
     /// `read_patches` gives back every patch, attribute and object exactly as the files say; an attribute the
-    /// kernel lacks, or one with an unexpected value, is None.
+    /// kernel lacks, or one with an unexpected value, is None. A patch without its `enabled` or `transition` file,
+    /// which every kernel creates with the patch, is one being removed while it was read, and is left out.
     #[test]
     fn read_patches_matches_the_files(tree in collection::btree_map(name(), sys_patch(), 0..4)) {
         let d = tempfile::tempdir().unwrap();
@@ -475,6 +476,7 @@ proptest! {
         let got = status::read_patches(d.path()).unwrap().unwrap();
         let want: Vec<Patch> = tree
             .iter()
+            .filter(|(_, sp)| sp.enabled.is_some() && sp.transition.is_some())
             .map(|(pname, sp)| Patch {
                 name: pname.clone(),
                 enabled: sp.enabled.as_deref().and_then(expected_flag),
