@@ -10,6 +10,11 @@
 - Kernel tests: `test-enable-busy`, a second patch loaded while a transition is held, which the kernel refuses
   with -EBUSY without a log line. The oracle's self-test has 86 cases, and the blocked-task note counts how often
   an inferred reason names the function the kernel found.
+- Kernel tests: the clock calibration takes a mark's kernel log time at the start of its write, where printk
+  stores the record, not at the middle. Where a console prints the line, the write takes about 2.3 ms (the
+  Debian 12 and 13 guests), and the midpoint put every kernel line about 1.2 ms late, which the timing results
+  showed as Debian's larger gaps. Recomputed from saved runs, Debian's worst gap per test falls from 0.68 and
+  0.77 ms to 0.08 and 0.04 ms; the other kernels move by microseconds. Tests only.
 - CI: a native aarch64 build (static, musl) with the unit tests, on GitHub's arm64 runners. No arm64 binary is
   released until the kernel suite runs on an arm64 kernel.
 - Kernel tests: each test starts from an empty results folder. When `--results` named a folder used before,

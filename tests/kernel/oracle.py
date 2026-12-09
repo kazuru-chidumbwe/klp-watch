@@ -151,7 +151,7 @@ TEST_DRIFT_MS = 2.0
 
 def drift_ppm(points):
     """Least-squares slope of (printk - MONOTONIC) against MONOTONIC, in parts per million."""
-    xs = [(a + b) / 2.0 for a, b, _ in points]
+    xs = [a for a, _, _ in points]  # the printk time is taken at the start of the write (see to_mono)
     ys = [u * 1000.0 - x for x, (_, _, u) in zip(xs, points)]
     mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
     sxx = sum((x - mx) ** 2 for x in xs)
@@ -185,7 +185,7 @@ MARKS_PER_POINT = 3
 
 def median_point(points):
     """Of (mono_before_ns, mono_after_ns, printk_usec) points, the one whose offset is the median."""
-    ranked = sorted(points, key=lambda p: p[2] * 1000.0 - (p[0] + p[1]) / 2.0)
+    ranked = sorted(points, key=lambda p: p[2] * 1000.0 - p[0])
     return ranked[len(ranked) // 2]
 
 
@@ -205,11 +205,17 @@ def read_clock(path):
 
 def to_mono(points):
     """A function from a printk time (usec) to CLOCK_MONOTONIC ns, and its uncertainty in ms. With two points the
-    offset is interpolated, so a slow drift between the clocks over a test is taken out too."""
+    offset is interpolated, so a slow drift between the clocks over a test is taken out too.
+
+    The printk time of a mark is taken at the start of its write, not the middle: vprintk_emit() stores the record,
+    and vprintk_store() reads local_clock() for it, before it prints the record to the consoles in the writer's
+    context (kernel/printk/printk.c). Where a console prints the line, the write takes milliseconds (about 2.3 ms on
+    the Debian 12 and 13 guests, 0.01 ms on the others), and a midpoint put every kernel line about half of that
+    late. The time lies between the two reads, nearest the first, so the whole width is the uncertainty."""
     if not points:
         return (lambda usec: usec * 1000.0), 0.0, None
-    offs = [(u, u * 1000.0 - (a + b) / 2.0) for a, b, u in points]
-    unc = max((b - a) / 2.0 for a, b, _ in points) / 1e6
+    offs = [(u, u * 1000.0 - a) for a, b, u in points]
+    unc = max(b - a for a, b, _ in points) / 1e6
     (u0, o0), (u1, o1) = offs[0], offs[-1]
 
     def f(usec):
