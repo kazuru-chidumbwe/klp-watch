@@ -104,6 +104,10 @@ pub fn hint(code: &str) -> &'static str {
             "Run as root on a kernel with BTF where kprobes are allowed (kernel lockdown in confidentiality mode \
              blocks them); status alerts still work."
         }
+        "trampoline-on-stack" => {
+            "Find the fexit or fmod_ret program with `bpftool link` and detach it while live patches are applied. \
+             See docs/alerts.md."
+        }
         _ => "",
     }
 }

@@ -19,7 +19,7 @@ use klp_watch_core::{
     record::{self, Record},
     status::{self, Inputs, Severity, TextfileGate, TextfileNote},
     sysfs::Snapshot,
-    tasks::{self, BlockTracker, PacedScan},
+    tasks::{self, BlockTracker, PacedScan, TrampolineCheck},
 };
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -641,7 +641,8 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut tracer = tracer;
 
     let mut snapshot = Snapshot::new();
-    check_sysfs(&mut snapshot, &mut |r: &Record| out.emit(r));
+    let mut tramp = TrampolineCheck::new(klp_watch_core::doctor::trampoline_effect(Path::new("/")));
+    check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
     let mut alerts = AlertTracker::new();
     let mut clock = Clock::resume(o.state.clone(), o.stall_after);
     let mut gate = TextfileGate::default();
@@ -679,10 +680,10 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 let mut guard = guard?;
                 drain(guard.get_inner_mut(), &mut events, &mut malformed, &mut |r: &Record| out.emit(r));
                 guard.clear_ready();
-                check_sysfs(&mut snapshot, &mut |r: &Record| out.emit(r));
+                check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
             }
             _ = tick.tick() => {
-                check_sysfs(&mut snapshot, &mut |r: &Record| out.emit(r));
+                check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
                 let transition = snapshot
                     .iter()
                     .find(|(_, s)| s.in_transition())

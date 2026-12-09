@@ -15,6 +15,8 @@ use std::{
 use klp_watch_common::{HOLD_PROBES, PROBES};
 use serde::Serialize;
 
+use crate::tasks::TrampolineEffect;
+
 pub const SCHEMA: u32 = 1;
 
 /// Without these the eBPF agent cannot follow a transition: where it starts and ends, and whether enabling
@@ -44,6 +46,8 @@ pub struct Attach {
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub kernel: String,
+    /// The machine, as the build of klp-watch running on it names it ("x86_64", "aarch64").
+    pub arch: String,
     pub livepatch_sysfs: bool,
     /// The kernel configuration and the file it came from.
     pub config: Option<(String, BTreeMap<String, String>)>,
@@ -95,6 +99,31 @@ impl Facts {
         let mut it = self.kernel.split(['.', '-']);
         Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
     }
+
+    /// What a task under a BPF trampoline does to a transition on this kernel, by its unwinder.
+    pub fn trampoline_effect(&self) -> Option<TrampolineEffect> {
+        TrampolineEffect::of(
+            &self.arch,
+            self.version(),
+            self.config("CONFIG_UNWINDER_ORC") == Some("y"),
+            self.config("CONFIG_UNWINDER_FRAME_POINTER") == Some("y"),
+            self.config("CONFIG_DYNAMIC_FTRACE_WITH_JMP") == Some("y"),
+        )
+    }
+}
+
+/// [`Facts::trampoline_effect`] for the kernel under `root` (normally /), reading only its release and
+/// configuration.
+pub fn trampoline_effect(root: &Path) -> Option<TrampolineEffect> {
+    let kernel = fs::read_to_string(root.join("proc/sys/kernel/osrelease")).ok()?;
+    let kernel = kernel.trim().to_string();
+    Facts {
+        config: read_config(root, &kernel),
+        kernel,
+        arch: std::env::consts::ARCH.to_string(),
+        ..Default::default()
+    }
+    .trampoline_effect()
 }
 
 /// Parse a kernel configuration: `CONFIG_X=value` lines; "is not set" lines and comments are left out.
@@ -192,6 +221,7 @@ pub fn gather(root: &Path) -> Facts {
             .unwrap_or(0),
         ksplice,
         kernel,
+        arch: std::env::consts::ARCH.to_string(),
         attach: None,
         task_pid_offset: root
             .join("sys/kernel/btf/vmlinux")
@@ -562,6 +592,25 @@ pub fn evaluate(f: &Facts) -> Report {
                       a forced patch can never be unloaded (changed in 5.18 by 2957308343fa; a vendor kernel may \
                       carry the change)"
                 .into(),
+        });
+    }
+    if livepatch && let Some(effect) = f.trampoline_effect() {
+        quirks.push(Quirk {
+            code: "bpf-trampoline",
+            message: match effect {
+                TrampolineEffect::Stall => {
+                    "a task asleep in a function traced by a BPF fexit or fmod_ret program holds every transition: \
+                     before Linux 6.19 the ORC unwinder cannot walk the trampoline reliably (changed by \
+                     01bc3b6db18d; a vendor kernel may carry the change)"
+                }
+                TrampolineEffect::HiddenCaller => {
+                    "with the frame-pointer unwinder, the stack of a task asleep in a function traced by a BPF fexit \
+                     or fmod_ret program lacks that function's caller, so a transition can complete while the \
+                     caller still runs code the patch replaces (changed in 6.19 by 402e44b31e9d, \
+                     CONFIG_DYNAMIC_FTRACE_WITH_JMP)"
+                }
+            }
+            .into(),
         });
     }
     let refused: Vec<&str> = [
@@ -1021,6 +1070,62 @@ mod tests {
                 .any(|q| q.code == "force-marks-all");
             assert_eq!(has, quirk, "{rel}");
         }
+    }
+
+    #[test]
+    fn bpf_trampoline_quirk_by_unwinder() {
+        let with = |config: &str, release: &str| {
+            let mut f = facts(|r| {
+                fs::write(r.join("proc/sys/kernel/osrelease"), format!("{release}\n")).unwrap();
+                fs::write(r.join(format!("boot/config-{release}")), config).unwrap();
+            });
+            f.arch = "x86_64".into();
+            evaluate(&f)
+                .quirks
+                .iter()
+                .find(|q| q.code == "bpf-trampoline")
+                .map(|q| q.message.clone())
+        };
+        let fp = "CONFIG_LIVEPATCH=y\nCONFIG_UNWINDER_FRAME_POINTER=y\n";
+        let orc = "CONFIG_LIVEPATCH=y\nCONFIG_UNWINDER_ORC=y\n";
+        let jmp = "CONFIG_DYNAMIC_FTRACE_WITH_JMP=y\n";
+        let m = with(fp, "6.8.0-147-generic").unwrap();
+        assert!(m.contains("lacks that function's caller"), "{m}");
+        assert_eq!(with(&format!("{fp}{jmp}"), "7.0.0-44-generic"), None);
+        let m = with(orc, "6.12.118+deb13-amd64").unwrap();
+        assert!(m.contains("before Linux 6.19"), "{m}");
+        assert_eq!(with(&format!("{orc}{jmp}"), "6.19.1"), None);
+        // On another machine, nothing.
+        let mut f = facts(|r| fs::write(r.join("boot/config-6.8.0-49-generic"), fp).unwrap());
+        f.arch = "aarch64".into();
+        assert!(
+            evaluate(&f)
+                .quirks
+                .iter()
+                .all(|q| q.code != "bpf-trampoline")
+        );
+    }
+
+    #[test]
+    fn trampoline_effect_reads_release_and_config_from_the_root() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(trampoline_effect(d.path()), None);
+        host(d.path());
+        fs::write(
+            d.path().join("boot/config-6.8.0-49-generic"),
+            "CONFIG_UNWINDER_FRAME_POINTER=y\n",
+        )
+        .unwrap();
+        let want = (std::env::consts::ARCH == "x86_64").then_some(TrampolineEffect::HiddenCaller);
+        assert_eq!(trampoline_effect(d.path()), want);
+        // ORC needs the release: 6.8 is before the change in 6.19.
+        fs::write(
+            d.path().join("boot/config-6.8.0-49-generic"),
+            "CONFIG_UNWINDER_ORC=y\n",
+        )
+        .unwrap();
+        let want = (std::env::consts::ARCH == "x86_64").then_some(TrampolineEffect::Stall);
+        assert_eq!(trampoline_effect(d.path()), want);
     }
 
     #[test]

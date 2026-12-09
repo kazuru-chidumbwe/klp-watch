@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New alert `trampoline-on-stack` and record `trampoline`: when a patch starts a transition, the tasks asleep
+  under a BPF fexit or fmod_ret trampoline, and the function traced, once for each transition. Where
+  `/proc/kallsyms` lists BPF symbols, stacks are read only when it lists a trampoline; a hardened JIT (RHEL 9)
+  lists none, so there every stack is read at each change. On x86-64 before Linux 6.19 such a task holds every
+  transition (ORC unwinder), or the kernel's check misses the caller of the traced function, so a transition can
+  complete while that caller runs code the patch replaces (frame-pointer unwinder, as in Ubuntu 22.04 and 24.04).
+  `doctor` names the effect for the running kernel as the `bpf-trampoline` quirk.
 - Without the kernel's reason (no eBPF, no BTF, or before the kernel's next try), the reason a task holds a
   transition is inferred from its stack, read for each holding task, and no longer from the wait channel alone
   unless `--stacks` was given. The wait channel names only the innermost function, so a task asleep in a function
@@ -15,8 +22,8 @@
   Debian 12 and 13 guests), and the midpoint put every kernel line about 1.2 ms late, which the timing results
   showed as Debian's larger gaps. Recomputed from saved runs, Debian's worst gap per test falls from 0.68 and
   0.77 ms to 0.08 and 0.04 ms; the other kernels move by microseconds. Tests only.
-- Tests: mutation testing of the core library with cargo-mutants 27.1.0. Of 704 mutants, 667 are caught by the
-  unit tests (665 fail a test, 2 time out), 35 do not build, and 2 survive; neither can change behaviour, since the
+- Tests: mutation testing of the core library with cargo-mutants 27.1.0. Of 762 mutants, 718 are caught by the
+  unit tests (716 fail a test, 2 time out), 42 do not build, and 2 survive; neither can change behaviour, since the
   tracker's stored report always belongs to the transition that is open. 16 tests were added for the 51 that
   survived the first run; one clock calculation moved into its own function so it can be tested. Tests only.
 - CI: a native aarch64 build (static, musl) with the unit tests, on GitHub's arm64 runners. No arm64 binary is

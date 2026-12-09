@@ -304,6 +304,196 @@ pub fn scan(proc_root: &Path, with_stack: bool) -> Vec<Task> {
     out
 }
 
+/// What a BPF trampoline on a task's stack does to a live patch transition. An fexit or fmod_ret program runs the
+/// function it traces from a trampoline, so a task asleep in that function has the trampoline's frame on its stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrampolineEffect {
+    /// x86-64 with the ORC unwinder before Linux 6.19: there is no ORC data for the trampoline, the kernel marks the
+    /// stack unreliable, and the task holds every transition until it leaves the trampoline (01bc3b6db18d).
+    Stall,
+    /// x86-64 with the frame-pointer unwinder, when the traced function calls its trampoline (before the "jmp" mode
+    /// of Linux 6.19, 402e44b31e9d, `CONFIG_DYNAMIC_FTRACE_WITH_JMP`): the trampoline pushes one frame where ftrace
+    /// pushes two, so the stack walk skips the traced function's caller. The kernel can switch the task, and complete
+    /// the transition, while that caller still runs a function the patch replaces.
+    HiddenCaller,
+}
+
+impl TrampolineEffect {
+    /// The effect on this architecture, kernel version (major, minor), unwinder and trampoline entry (`jmp`: the
+    /// traced function jumps to its trampoline); None where none is known.
+    pub fn of(
+        arch: &str,
+        version: Option<(u32, u32)>,
+        orc: bool,
+        frame_pointer: bool,
+        jmp: bool,
+    ) -> Option<Self> {
+        if arch != "x86_64" {
+            return None;
+        }
+        if frame_pointer && !jmp {
+            Some(Self::HiddenCaller)
+        } else if orc && version.is_some_and(|v| v < (6, 19)) {
+            Some(Self::Stall)
+        } else {
+            None
+        }
+    }
+}
+
+/// A thread with a BPF trampoline frame on its kernel stack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrampolineTask {
+    pub pid: u32,
+    pub tid: u32,
+    pub comm: String,
+    /// The function the trampoline traces ("unknown" when the task is in the trampoline itself).
+    pub traced: String,
+    pub stack: Vec<String>,
+}
+
+/// A trampoline's symbol: `bpf_trampoline_<key>`, or `bpf_trampoline_<key>_<image>` on older kernels such as 5.15
+/// (the image index of the trampoline).
+fn is_trampoline(name: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_prefix("bpf_trampoline_")
+        .is_some_and(|k| match k.split_once('_') {
+            Some((key, image)) => digits(key) && digits(image),
+            None => digits(k),
+        })
+}
+
+/// The function traced by a BPF trampoline on this stack (innermost frame first), or None without a trampoline
+/// frame. The trampoline calls the traced function, so its frame is the one just inside the trampoline's. The frame
+/// just outside is not used: it is the traced function's caller when the function jumps to its trampoline, but a
+/// return into the traced function itself (`msleep+0x5/0x50`) when it calls it.
+pub fn trampoline_traced(stack: &[String]) -> Option<String> {
+    let i = stack.iter().position(|f| is_trampoline(frame_parts(f).0))?;
+    let inner = i.checked_sub(1).and_then(|j| stack.get(j));
+    Some(inner.map_or("unknown", |f| frame_parts(f).0).to_string())
+}
+
+/// Whether `/proc/kallsyms` lists BPF symbols at all, from `net.core.bpf_jit_kallsyms` and `net.core.bpf_jit_harden`:
+/// the kernel lists them only when the first is 1 and the second 0 (`bpf_jit_kallsyms_enabled`). RHEL 9 hardens the
+/// JIT by default, so it lists none, though the stacks in /proc still name the trampoline. A value that cannot be read
+/// counts as not listed.
+pub fn kallsyms_lists_bpf(jit_kallsyms: Option<&str>, jit_harden: Option<&str>) -> bool {
+    jit_kallsyms.map(str::trim) == Some("1") && jit_harden.map(str::trim) == Some("0")
+}
+
+/// Whether a `/proc/kallsyms` text lists a BPF trampoline, that is, whether any fentry, fexit or fmod_ret program is
+/// attached. Meaningful only where [`kallsyms_lists_bpf`].
+pub fn trampolines_loaded(kallsyms: &str) -> bool {
+    kallsyms
+        .lines()
+        .any(|l| l.split_whitespace().nth(2).is_some_and(is_trampoline))
+}
+
+/// Every thread under `proc_root` (normally /proc) with a BPF trampoline frame on its stack, whatever its patch state.
+/// Stacks that cannot be read are skipped.
+pub fn trampoline_tasks(proc_root: &Path) -> Vec<TrampolineTask> {
+    let mut out = Vec::new();
+    for pid in numeric_dirs(proc_root) {
+        let task_dir = proc_root.join(pid.to_string()).join("task");
+        for tid in numeric_dirs(&task_dir) {
+            let t = task_dir.join(tid.to_string());
+            let Some(stack) = read_stack(&t.join("stack")) else {
+                continue;
+            };
+            if let Some(traced) = trampoline_traced(&stack) {
+                out.push(TrampolineTask {
+                    pid,
+                    tid,
+                    comm: read_trim(&t.join("comm")).unwrap_or_default(),
+                    traced,
+                    stack,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// How a patch stands in sysfs after a change, for [`TrampolineCheck`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PatchNow {
+    /// In transition (`transition` 1).
+    Moving,
+    /// Enabled, with no transition running.
+    Applied,
+    /// Neither enabled nor in transition, or gone. A patch shows this between its directory appearing and its enable.
+    Idle,
+}
+
+impl PatchNow {
+    /// From a patch's `enabled` and `transition` files, `None` when its directory is gone.
+    pub fn of(state: Option<(&str, &str)>) -> Self {
+        match state {
+            Some((_, "1")) => Self::Moving,
+            Some(("1", _)) => Self::Applied,
+            _ => Self::Idle,
+        }
+    }
+}
+
+/// Looks for tasks under a BPF trampoline when a patch changes state in sysfs, and reports them at most once for each
+/// transition of a patch. A transition runs from the first change that shows the patch moving or applied to the
+/// change that shows it no longer moving. A change that shows the patch applied without a transition seen (one
+/// shorter than a poll) is checked too, since with frame pointers such a transition can have completed wrongly. A
+/// patch that is idle, as one is between its directory appearing and its enable, starts nothing. Until a report is
+/// made, each change of the transition is checked again, since a task can enter a trampoline after the transition
+/// began. Nothing is reported when no task is under a trampoline.
+#[derive(Debug, Default)]
+pub struct TrampolineCheck {
+    effect: Option<TrampolineEffect>,
+    /// The patches whose running transition has been reported.
+    reported: std::collections::BTreeSet<String>,
+}
+
+impl TrampolineCheck {
+    pub fn new(effect: Option<TrampolineEffect>) -> Self {
+        Self {
+            effect,
+            reported: Default::default(),
+        }
+    }
+
+    /// `changed` holds each patch that changed in one poll and how it now stands. `find` lists the tasks under a
+    /// trampoline; it is called only when a report could be due.
+    pub fn check(
+        &mut self,
+        changed: Vec<(String, PatchNow)>,
+        wall_ns: u64,
+        find: impl FnOnce() -> Vec<TrampolineTask>,
+    ) -> Option<crate::record::Record> {
+        let due: Vec<String> = changed
+            .iter()
+            .filter(|(p, now)| *now != PatchNow::Idle && !self.reported.contains(p))
+            .map(|(p, _)| p.clone())
+            .collect();
+        let mut record = None;
+        if !due.is_empty() {
+            let tasks = find();
+            if !tasks.is_empty() {
+                self.reported.extend(due.iter().cloned());
+                record = Some(crate::record::Record::Trampoline {
+                    wall_ns,
+                    patches: due,
+                    effect: self.effect,
+                    tasks,
+                });
+            }
+        }
+        for (p, now) in &changed {
+            if *now != PatchNow::Moving {
+                self.reported.remove(p);
+            }
+        }
+        record
+    }
+}
+
 /// The tasks whose state is not yet the transition's target.
 pub fn blocking(tasks: Vec<Task>, target_state: i64) -> Vec<Task> {
     tasks
@@ -830,6 +1020,213 @@ mod tests {
         thread(d.path(), 400, 400, "idle", "-1", "0");
         fs::create_dir_all(d.path().join("self")).unwrap(); // not numeric, ignored
         d
+    }
+
+    /// A kworker asleep in msleep under an fexit trampoline, as /proc/<pid>/stack shows it on Linux 6.8 (the traced
+    /// function calls its trampoline, and the caller, busymod_work_func, is missing) and on 7.0 (it jumps there).
+    const UNDER_CALL: &str = "[<0>] msleep+0x2d/0x50\n[<0>] bpf_trampoline_6442586513+0x31/0xdb\n\
+                              [<0>] msleep+0x5/0x50\n[<0>] process_one_work+0x184/0x3a0\n";
+    const UNDER_JMP: &str = "[<0>] msleep+0x1b/0x30\n[<0>] bpf_trampoline_6442585590+0x31/0xd7\n\
+                             [<0>] busymod_work_func+0x52/0x80 [test_klp_callbacks_busy]\n\
+                             [<0>] process_one_work+0x1ac/0x3d0\n";
+
+    fn frames(text: &str) -> Vec<String> {
+        text.lines()
+            .map(|l| l.split_once("] ").unwrap().1.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_traced_function_is_the_frame_inside_the_trampoline() {
+        assert_eq!(
+            trampoline_traced(&frames(UNDER_CALL)).as_deref(),
+            Some("msleep")
+        );
+        assert_eq!(
+            trampoline_traced(&frames(UNDER_JMP)).as_deref(),
+            Some("msleep")
+        );
+        // In the trampoline itself, or no trampoline at all.
+        let own = frames("[<0>] bpf_trampoline_1+0x31/0xd7\n[<0>] msleep+0x5/0x50\n");
+        assert_eq!(trampoline_traced(&own).as_deref(), Some("unknown"));
+        let none = frames("[<0>] msleep+0x2d/0x50\n[<0>] busymod_work_func+0x35/0x70 [m]\n");
+        assert_eq!(trampoline_traced(&none), None);
+        // Linux 5.15 adds the image index.
+        let old = frames("[<0>] msleep+0x2d/0x40\n[<0>] bpf_trampoline_6442542235_0+0x23/0x1000\n");
+        assert_eq!(trampoline_traced(&old).as_deref(), Some("msleep"));
+        // Symbols that only look like a trampoline's.
+        for name in [
+            "bpf_trampoline_",
+            "bpf_trampoline_12x",
+            "bpf_trampoline_12_",
+            "bpf_trampoline_12_3_4",
+            "bpf_trampoline_unlink_prog",
+            "__arch_prepare_bpf_trampoline",
+        ] {
+            let s = vec!["msleep+0x2d/0x50".to_string(), format!("{name}+0x10/0x20")];
+            assert_eq!(trampoline_traced(&s), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn trampolines_loaded_reads_the_symbol_column() {
+        let base = "ffffffff9defce50 t __arch_prepare_bpf_trampoline\nffffffff9df00fa0 T arch_alloc_bpf_trampoline\n";
+        assert!(!trampolines_loaded(base));
+        assert!(trampolines_loaded(&format!(
+            "{base}ffffffffc0201000 t bpf_trampoline_6442586513\t[bpf]\n"
+        )));
+        // Without the privilege to see addresses the names are still listed.
+        assert!(trampolines_loaded(
+            "0000000000000000 t bpf_trampoline_7\t[bpf]\n"
+        ));
+        assert!(trampolines_loaded(
+            "ffffffffc0201000 t bpf_trampoline_6442542235_0\t[bpf]\n"
+        ));
+        assert!(!trampolines_loaded(
+            "ffffffff9c085080 T bpf_trampoline_unlink_prog\n"
+        ));
+        assert!(!trampolines_loaded(""));
+    }
+
+    #[test]
+    fn kallsyms_lists_bpf_only_unhardened_with_jit_kallsyms() {
+        assert!(kallsyms_lists_bpf(Some("1\n"), Some("0\n")));
+        assert!(!kallsyms_lists_bpf(Some("1\n"), Some("1\n")), "RHEL 9");
+        assert!(!kallsyms_lists_bpf(Some("0\n"), Some("0\n")));
+        assert!(!kallsyms_lists_bpf(Some("2\n"), Some("0\n")));
+        assert!(!kallsyms_lists_bpf(None, Some("0\n")));
+        assert!(!kallsyms_lists_bpf(Some("1\n"), None));
+    }
+
+    #[test]
+    fn trampoline_effect_by_unwinder_entry_and_version() {
+        use TrampolineEffect::*;
+        let of = TrampolineEffect::of;
+        assert_eq!(
+            of("x86_64", Some((6, 8)), false, true, false),
+            Some(HiddenCaller)
+        );
+        assert_eq!(of("x86_64", Some((7, 0)), false, true, true), None);
+        assert_eq!(of("x86_64", Some((6, 12)), true, false, false), Some(Stall));
+        assert_eq!(of("x86_64", Some((6, 18)), true, false, false), Some(Stall));
+        assert_eq!(of("x86_64", Some((6, 19)), true, false, true), None);
+        assert_eq!(of("x86_64", None, true, false, false), None);
+        assert_eq!(of("x86_64", Some((6, 8)), false, false, false), None);
+        assert_eq!(of("aarch64", Some((6, 8)), false, true, false), None);
+    }
+
+    #[test]
+    fn trampoline_tasks_reads_every_thread_whatever_its_patch_state() {
+        let d = sample_proc();
+        let t = d.path().join("400/task/400");
+        fs::write(t.join("stack"), UNDER_CALL).unwrap();
+        fs::write(d.path().join("300/task/301/stack"), UNDER_JMP).unwrap();
+        // A thread whose stack cannot be read is skipped.
+        fs::create_dir_all(d.path().join("500/task/500")).unwrap();
+        let found = trampoline_tasks(d.path());
+        let got: Vec<(u32, u32, &str, &str)> = found
+            .iter()
+            .map(|t| (t.pid, t.tid, t.comm.as_str(), t.traced.as_str()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (300, 301, "app-worker", "msleep"),
+                (400, 400, "idle", "msleep")
+            ]
+        );
+        assert_eq!(found[1].stack, frames(UNDER_CALL));
+    }
+
+    #[test]
+    fn trampoline_check_reports_once_for_each_transition() {
+        let task = || TrampolineTask {
+            pid: 9,
+            tid: 9,
+            comm: "kworker/0:1".into(),
+            traced: "msleep".into(),
+            stack: Vec::new(),
+        };
+        use PatchNow::{Applied, Idle, Moving};
+        let ch = |v: &[(&str, PatchNow)]| {
+            v.iter()
+                .map(|(p, s)| (p.to_string(), *s))
+                .collect::<Vec<_>>()
+        };
+        let patches = |r: Option<crate::record::Record>| match r {
+            Some(crate::record::Record::Trampoline {
+                patches,
+                effect,
+                tasks,
+                ..
+            }) => {
+                assert_eq!(effect, Some(TrampolineEffect::HiddenCaller));
+                assert_eq!(tasks, vec![task()]);
+                patches
+            }
+            other => panic!("{other:?}"),
+        };
+        let mut c = TrampolineCheck::new(Some(TrampolineEffect::HiddenCaller));
+        // No change: nothing is read.
+        assert!(
+            c.check(Vec::new(), 1, || panic!("read without a change"))
+                .is_none()
+        );
+        // An enable as sysfs shows it: the patch appears idle (nothing read), moves, is applied. One report.
+        assert!(
+            c.check(ch(&[("p", Idle)]), 2, || panic!("read for an idle patch"))
+                .is_none()
+        );
+        assert_eq!(
+            patches(c.check(ch(&[("p", Moving)]), 3, || vec![task()])),
+            vec!["p"]
+        );
+        assert!(
+            c.check(ch(&[("p", Applied)]), 4, || panic!("checked twice"))
+                .is_none()
+        );
+        // Its disable is a new transition; nothing under a trampoline at its first change, so the next is checked.
+        assert!(c.check(ch(&[("p", Moving)]), 5, Vec::new).is_none());
+        assert_eq!(
+            patches(c.check(ch(&[("p", Moving)]), 6, || vec![task()])),
+            vec!["p"]
+        );
+        assert!(
+            c.check(ch(&[("p", Idle)]), 7, || panic!("checked twice"))
+                .is_none()
+        );
+        // A transition shorter than a poll: idle to applied in one change, still checked; and the next one is new.
+        assert_eq!(
+            patches(c.check(ch(&[("q", Applied)]), 8, || vec![task()])),
+            vec!["q"]
+        );
+        assert_eq!(
+            patches(c.check(ch(&[("q", Applied)]), 9, || vec![task()])),
+            vec!["q"]
+        );
+        // Two patches in one poll: only the one not yet reported is named, and an idle one never.
+        assert_eq!(
+            patches(c.check(ch(&[("r", Moving)]), 10, || vec![task()])),
+            vec!["r"]
+        );
+        assert_eq!(
+            patches(c.check(
+                ch(&[("r", Moving), ("s", Moving), ("t", Idle)]),
+                11,
+                || vec![task()]
+            )),
+            vec!["s"]
+        );
+    }
+
+    #[test]
+    fn patch_now_from_the_sysfs_files() {
+        assert_eq!(PatchNow::of(Some(("1", "1"))), PatchNow::Moving);
+        assert_eq!(PatchNow::of(Some(("0", "1"))), PatchNow::Moving);
+        assert_eq!(PatchNow::of(Some(("1", "0"))), PatchNow::Applied);
+        assert_eq!(PatchNow::of(Some(("0", "0"))), PatchNow::Idle);
+        assert_eq!(PatchNow::of(Some(("", ""))), PatchNow::Idle);
+        assert_eq!(PatchNow::of(None), PatchNow::Idle);
     }
 
     #[test]

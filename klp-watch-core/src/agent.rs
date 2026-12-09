@@ -55,6 +55,9 @@ pub fn record_priority(r: &Record) -> u8 {
         Record::Klp { ret: Some(v), .. } if *v != 0 => prio::ERR,
         Record::Klp { function, .. } if function == "klp_force_transition" => prio::WARNING,
         Record::Blocked { tasks, .. } if !tasks.is_empty() => prio::WARNING,
+        Record::Trampoline {
+            effect: Some(_), ..
+        } => prio::WARNING,
         Record::Probe {
             attached: false, ..
         } => prio::WARNING,
@@ -70,9 +73,51 @@ pub fn record_priority(r: &Record) -> u8 {
     }
 }
 
+/// "kworker/1:2 in msleep", for the first three tasks, then how many more.
+fn trampoline_tasks_text(tasks: &[crate::tasks::TrampolineTask]) -> String {
+    let mut s: Vec<String> = tasks
+        .iter()
+        .take(3)
+        .map(|t| format!("{} ({}) in {}", t.comm, t.tid, t.traced))
+        .collect();
+    if tasks.len() > 3 {
+        s.push(format!("{} more", tasks.len() - 3));
+    }
+    s.join(", ")
+}
+
 /// A kernel event that is an alert by itself.
 pub fn event_alert(r: &Record, wall_ns: u64) -> Option<Record> {
+    use crate::tasks::TrampolineEffect;
+    let mut patch = None;
     let (severity, code, message) = match r {
+        Record::Trampoline {
+            patches,
+            effect: Some(effect),
+            tasks,
+            ..
+        } if !tasks.is_empty() => {
+            patch = Some(patches.join(", "));
+            let what = match effect {
+                TrampolineEffect::Stall => {
+                    "this kernel cannot walk their stacks reliably, so each holds every live patch transition until \
+                     it leaves the traced function"
+                }
+                TrampolineEffect::HiddenCaller => {
+                    "this kernel's stack walk skips the caller of the traced function, so a transition can complete \
+                     while that caller still runs the code the patch replaces"
+                }
+            };
+            (
+                Severity::Warning,
+                "trampoline-on-stack",
+                format!(
+                    "{} task(s) asleep under a BPF trampoline: {}; {what}",
+                    tasks.len(),
+                    trampoline_tasks_text(tasks)
+                ),
+            )
+        }
         Record::Klp {
             function,
             ret: Some(v),
@@ -94,7 +139,7 @@ pub fn event_alert(r: &Record, wall_ns: u64) -> Option<Record> {
         wall_ns,
         severity,
         code: code.to_string(),
-        patch: None,
+        patch,
         message,
         state: AlertState::Event,
         hint: Some(crate::status::hint(code).to_string()),
@@ -159,9 +204,10 @@ impl AlertTracker {
 
 /// Every alert the agent can raise, with its severity: the status findings (`status::evaluate`; the agent keeps its
 /// own clock, so it never raises `state-unwritable`, which belongs to `klp-watch status`), the kernel event alerts
-/// (`event_alert`) and `ebpf-unavailable` (klp-watch agent). The agent exports each at 0 from its start, so a
-/// dashboard and `increase()` see the first alert of a kind as a change, not as a new series.
-pub const ALERT_CODES: [(&str, Severity); 8] = [
+/// (`event_alert`, which also turns a `trampoline` record into an alert) and `ebpf-unavailable` (klp-watch agent).
+/// The agent exports each at 0 from its start, so a dashboard and `increase()` see the first alert of a kind as a
+/// change, not as a new series.
+pub const ALERT_CODES: [(&str, Severity); 9] = [
     ("in-transition", Severity::Warning),
     ("transition-stalled", Severity::Critical),
     ("disabled", Severity::Warning),
@@ -170,6 +216,7 @@ pub const ALERT_CODES: [(&str, Severity); 8] = [
     ("enable-failed", Severity::Critical),
     ("transition-forced", Severity::Warning),
     ("ebpf-unavailable", Severity::Warning),
+    ("trampoline-on-stack", Severity::Warning),
 ];
 
 /// Counters the agent exports beside the status metrics. They start at zero when the agent starts, as
@@ -423,6 +470,69 @@ mod tests {
         let f = event_alert(&klp("klp_force_transition", None), 7).unwrap();
         assert_eq!(record_priority(&f), prio::WARNING);
         assert!(event_alert(&klp("klp_complete_transition", None), 7).is_none());
+    }
+
+    #[test]
+    fn tasks_under_a_trampoline_are_an_alert_where_the_effect_is_known() {
+        use crate::tasks::{TrampolineEffect, TrampolineTask};
+        let task = |tid| TrampolineTask {
+            pid: tid,
+            tid,
+            comm: format!("kworker/{tid}"),
+            traced: "msleep".into(),
+            stack: Vec::new(),
+        };
+        let rec = |effect, n: u32| Record::Trampoline {
+            wall_ns: 1,
+            patches: vec!["p".into(), "q".into()],
+            effect,
+            tasks: (1..=n).map(task).collect(),
+        };
+        let a = event_alert(&rec(Some(TrampolineEffect::HiddenCaller), 5), 7).unwrap();
+        assert_eq!(record_priority(&a), prio::WARNING);
+        match a {
+            Record::Alert {
+                code,
+                patch,
+                message,
+                state: AlertState::Event,
+                hint: Some(hint),
+                ..
+            } => {
+                assert_eq!(code, "trampoline-on-stack");
+                assert_eq!(patch.as_deref(), Some("p, q"));
+                assert!(
+                    message.starts_with(
+                        "5 task(s) asleep under a BPF trampoline: kworker/1 (1) in msleep, kworker/2 (2) in msleep, \
+                         kworker/3 (3) in msleep, 2 more; "
+                    ),
+                    "{message}"
+                );
+                assert!(message.contains("skips the caller"), "{message}");
+                assert!(hint.contains("bpftool link"), "{hint}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Exactly three tasks: all named, no "more".
+        let three = event_alert(&rec(Some(TrampolineEffect::HiddenCaller), 3), 7).unwrap();
+        assert!(
+            matches!(three, Record::Alert { ref message, .. }
+                if message.contains("kworker/3 (3) in msleep; ") && !message.contains("more")),
+            "{three:?}"
+        );
+        let stall = event_alert(&rec(Some(TrampolineEffect::Stall), 1), 7).unwrap();
+        assert!(
+            matches!(stall, Record::Alert { ref message, .. } if message.contains("cannot walk their stacks")),
+            "{stall:?}"
+        );
+        // No known effect: the record stays, at info, with no alert.
+        assert!(event_alert(&rec(None, 1), 7).is_none());
+        assert_eq!(record_priority(&rec(None, 1)), prio::INFO);
+        assert_eq!(
+            record_priority(&rec(Some(TrampolineEffect::Stall), 1)),
+            prio::WARNING
+        );
+        assert!(event_alert(&rec(Some(TrampolineEffect::Stall), 0), 7).is_none());
     }
 
     #[test]

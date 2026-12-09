@@ -61,6 +61,29 @@ A live patch module is loaded but its patch is not active. If a newer cumulative
 A patch is being applied or removed. This is normal and is not sent as a notification. It becomes
 `transition-stalled` if it lasts longer than `--stall-after`.
 
+## `trampoline-on-stack`
+
+A patch changed state while some tasks slept in a function traced by a BPF fexit or fmod_ret program. Such a
+program runs the traced function from a trampoline, so the trampoline's frame is on the task's stack. On x86-64
+before Linux 6.19 the kernel's stack check cannot handle that frame, and what goes wrong depends on the unwinder
+the kernel was built with (`CONFIG_UNWINDER_ORC` or `CONFIG_UNWINDER_FRAME_POINTER`):
+
+- ORC: the kernel cannot walk the stack reliably, so each such task holds every transition until it leaves the
+  traced function. The stall shows as `transition-stalled`, and the kernel's reason for the task is
+  `unreliable_stack`. Linux 6.19 changed this (01bc3b6db18d).
+- Frame pointers: the walk skips the caller of the traced function. The kernel can switch the task, and report the
+  transition complete, while that caller still runs code the patch replaces, until it returns. Linux 6.19 changed
+  this by entering trampolines with a jump (402e44b31e9d, `CONFIG_DYNAMIC_FTRACE_WITH_JMP`).
+
+A vendor kernel may carry either change; `sudo klp-watch doctor` names the effect it expects on the running kernel
+as a quirk. The `trampoline` record lists each task and the function traced (`traced`).
+
+1. Find the program: `bpftool link` lists the attached fexit and fmod_ret programs and the functions they trace.
+2. Detach it, or stop the tool that loaded it, while live patches are applied, and load it again afterwards.
+3. With frame pointers, a transition that completed while the alert was firing may have left the listed tasks in
+   the old code of the traced function's caller. They switch when that caller returns; a task that never returns
+   from it, such as a kernel thread's main loop, runs the old code for as long as it runs.
+
 ## `ebpf-unavailable`
 
 The agent polls sysfs only, so it cannot see failed enables, forced transitions or the kernel's reasons. Run

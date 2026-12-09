@@ -11,10 +11,10 @@ use aya::{
 use klp_watch_common::{DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, offset};
 use klp_watch_core::{
     agent::DropCount,
-    btf, clock,
+    btf, clock, doctor,
     record::{self, Record},
     sysfs::{self, Snapshot},
-    tasks::{self, BlockTracker},
+    tasks::{self, BlockTracker, TrampolineCheck},
     transitions::TransitionMetrics,
 };
 use log::{debug, warn};
@@ -109,13 +109,42 @@ fn kernel_release() -> String {
 }
 
 /// Pass every change under /sys/kernel/livepatch since the last reading to `out`.
-fn check_sysfs(last: &mut Snapshot, out: &mut dyn FnMut(&Record)) {
+/// The tasks under a BPF trampoline. Where /proc/kallsyms lists BPF symbols and shows no trampoline, no stack is
+/// read, so such a host with no fexit or fmod_ret program pays one read of kallsyms for each change of a patch. Where
+/// it lists none (a hardened JIT, as on RHEL 9), every thread's stack is read at each change.
+fn under_trampoline() -> Vec<tasks::TrampolineTask> {
+    let sysctl = |name: &str| std::fs::read_to_string(format!("/proc/sys/net/core/{name}")).ok();
+    let listed = tasks::kallsyms_lists_bpf(
+        sysctl("bpf_jit_kallsyms").as_deref(),
+        sysctl("bpf_jit_harden").as_deref(),
+    );
+    let none = listed
+        && std::fs::read_to_string("/proc/kallsyms").is_ok_and(|k| !tasks::trampolines_loaded(&k));
+    if none {
+        Vec::new()
+    } else {
+        tasks::trampoline_tasks(Path::new(PROC))
+    }
+}
+
+/// A record for each patch whose state in sysfs changed since `last`, then one for the tasks under a BPF trampoline
+/// at that moment, if any (`tasks::TrampolineCheck`).
+fn check_sysfs(last: &mut Snapshot, tramp: &mut TrampolineCheck, out: &mut dyn FnMut(&Record)) {
     let now = sysfs::read(Path::new(SYSFS)).unwrap_or_default();
     if now == *last {
         return;
     }
     let wall_ns = wall_now();
+    let mut changed = Vec::new();
     for (patch, state) in sysfs::diff(last, &now) {
+        changed.push((
+            patch.clone(),
+            tasks::PatchNow::of(
+                state
+                    .as_ref()
+                    .map(|s| (s.enabled.as_str(), s.transition.as_str())),
+            ),
+        ));
         out(&Record::Sysfs {
             wall_ns,
             patch,
@@ -125,6 +154,9 @@ fn check_sysfs(last: &mut Snapshot, out: &mut dyn FnMut(&Record)) {
         });
     }
     *last = now;
+    if let Some(r) = tramp.check(changed, wall_ns, under_trampoline) {
+        out(&r);
+    }
 }
 
 /// Pass every event waiting in the ring buffer to `out`.
@@ -339,7 +371,8 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let mut snapshot = Snapshot::new();
-    check_sysfs(&mut snapshot, &mut out);
+    let mut tramp = TrampolineCheck::new(doctor::trampoline_effect(Path::new("/")));
+    check_sysfs(&mut snapshot, &mut tramp, &mut out);
 
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -357,10 +390,10 @@ async fn main() -> anyhow::Result<()> {
                 drain(guard.get_inner_mut(), &mut events, &mut malformed, &mut out);
                 guard.clear_ready();
                 // A transition step changes sysfs; record the change next to the event.
-                check_sysfs(&mut snapshot, &mut out);
+                check_sysfs(&mut snapshot, &mut tramp, &mut out);
             }
             _ = tick.tick() => {
-                check_sysfs(&mut snapshot, &mut out);
+                check_sysfs(&mut snapshot, &mut tramp, &mut out);
                 let transition = snapshot
                     .iter()
                     .find(|(_, s)| s.in_transition())
@@ -398,7 +431,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Events that arrived after the last wake-up.
     drain(tracer.fd.get_mut(), &mut events, &mut malformed, &mut out);
-    check_sysfs(&mut snapshot, &mut out);
+    check_sysfs(&mut snapshot, &mut tramp, &mut out);
     let d = tracer.dropped();
     out(&Record::Stop {
         wall_ns: wall_now(),

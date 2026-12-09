@@ -60,6 +60,14 @@ pub enum Record {
         transition_ms: u64,
         tasks: Vec<crate::tasks::Task>,
     },
+    /// Tasks with a BPF trampoline frame on their stacks when `patches` changed state (tasks::TrampolineCheck).
+    Trampoline {
+        wall_ns: u64,
+        patches: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<crate::tasks::TrampolineEffect>,
+        tasks: Vec<crate::tasks::TrampolineTask>,
+    },
     /// An alert raised by `klp-watch agent`: a status condition firing or resolving, or a kernel event that is
     /// an alert by itself.
     Alert {

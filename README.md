@@ -72,7 +72,9 @@ privileges, each of the nine event probes, whether the tasks that hold a transit
 reason comes from the kernel or is inferred (the two probes on `klp_check_and_switch_task`). It ends with the
 modes that work and the one to run. As root it attaches every probe and detaches it again at once; without root it
 looks the probe functions up in `/proc/kallsyms` and says that it did. It also names known quirks of the kernel:
-Ksplice (which klp-watch cannot see), forced transitions before Linux 5.18, and kernel options kpatch-build refuses.
+Ksplice (which klp-watch cannot see), forced transitions before Linux 5.18, kernel options kpatch-build refuses,
+and what a BPF fexit or fmod_ret program does to transitions on x86-64 before Linux 6.19 (see
+[`trampoline-on-stack`](docs/alerts.md#trampoline-on-stack)).
 
 ```text
 $ sudo klp-watch doctor
@@ -172,6 +174,7 @@ right level:
 | `module-without-patch` | warning, `warning` | a live patch module stays loaded with no active patch |
 | `in-transition` | warning, `notice` | a patch is applying; normal, not notified |
 | `ebpf-unavailable` | warning, `warning` | the agent polls sysfs only, so failed enables and forced transitions are not seen |
+| `trampoline-on-stack` | warning, `warning` | a patch changed state while tasks slept under a BPF trampoline, on a kernel where that stalls transitions or hides a caller from the kernel's check |
 | any, `resolved` | `notice` | the condition ended |
 
 What each alert means and what to do about it: [docs/alerts.md](docs/alerts.md).
@@ -289,6 +292,7 @@ released:
 | `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch` |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
 | `blocked` | the tasks holding up a transition changed, or the kernel's reason arrived for one | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |
+| `trampoline` | a patch changed state while tasks slept under a BPF trampoline (stacks are read at the change; where `/proc/kallsyms` lists BPF symbols, only when it lists a trampoline) | `patches`, `effect` (`stall` or `hidden-caller`, when known for this kernel), `tasks` (`pid`, `tid`, `comm`, `traced`, `stack`) |
 | `alert` | agent only: a condition fired or resolved, or a kernel event that is an alert by itself | `severity`, `code`, `patch`, `message`, `state` (`firing`, `resolved`, `event`) |
 | `stop` | last line | `events`, `drops` (events lost because the ring buffer was full), `drops_unknown` (only when true: the last read of the drop counter failed, so `drops` is a lower bound), `malformed` |
 
