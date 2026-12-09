@@ -11,7 +11,7 @@
   `doctor` names the effect for the running kernel as the `bpf-trampoline` quirk.
 - The agent's scan pacer keeps only the tasks not yet in the target state. It kept every thread, and the list it
   hands out between scans is copied at each status round and poll. With 64,000 threads on a 2-vCPU guest, the agent used
-  22% of one CPU during a held transition; it now uses 13%, the 10% the pacing allows and its own idle cost.
+  16 to 22% of one CPU during a held transition; it now uses 11 to 13%, the 10% the pacing allows and its own idle cost.
 - Without the kernel's reason (no eBPF, no BTF, or before the kernel's next try), the reason a task holds a
   transition is inferred from its stack, read for each holding task, and no longer from the wait channel alone
   unless `--stacks` was given. The wait channel names only the innermost function, so a task asleep in a function
