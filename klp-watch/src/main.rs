@@ -108,7 +108,6 @@ fn kernel_release() -> String {
         .to_string()
 }
 
-/// Pass every change under /sys/kernel/livepatch since the last reading to `out`.
 /// The tasks under a BPF trampoline. Where /proc/kallsyms lists BPF symbols and shows no trampoline, no stack is
 /// read, so such a host with no fexit or fmod_ret program pays one read of kallsyms for each change of a patch. Where
 /// it lists none (a hardened JIT, as on RHEL 9), every thread's stack is read at each change.
@@ -118,12 +117,31 @@ fn under_trampoline() -> Vec<tasks::TrampolineTask> {
         sysctl("bpf_jit_kallsyms").as_deref(),
         sysctl("bpf_jit_harden").as_deref(),
     );
-    let none = listed
-        && std::fs::read_to_string("/proc/kallsyms").is_ok_and(|k| !tasks::trampolines_loaded(&k));
-    if none {
+    if listed && kallsyms_shows_no_trampoline() {
         Vec::new()
     } else {
         tasks::trampoline_tasks(Path::new(PROC))
+    }
+}
+
+/// True when /proc/kallsyms was read to its end and lists no BPF trampoline. It is read one line at a time, so the
+/// check holds one line rather than the whole text (several MiB on a distribution kernel). A file that cannot be
+/// opened or read gives false, so the stacks are read instead.
+fn kallsyms_shows_no_trampoline() -> bool {
+    use std::io::BufRead;
+    let Ok(f) = std::fs::File::open("/proc/kallsyms") else {
+        return false;
+    };
+    let mut r = std::io::BufReader::new(f);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match r.read_line(&mut line) {
+            Ok(0) => return true,
+            Ok(_) if tasks::trampolines_loaded(&line) => return false,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
     }
 }
 
