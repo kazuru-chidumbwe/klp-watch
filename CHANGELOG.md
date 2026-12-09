@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Kernel tests: each test starts from an empty results folder. When `--results` named a folder used before,
+  a test that had failed there kept its clock marks, and the next run calibrated the clocks with marks from an
+  earlier boot, so it could report a drift that never happened and decline to judge timing. Tests only; the
+  program is unchanged.
+
 ## 0.4.1 (2026-12-08)
 
 - The release workflow names the repository when it creates the draft release. In 0.4.0 it ran

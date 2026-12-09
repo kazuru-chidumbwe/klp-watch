@@ -129,6 +129,9 @@ for mode in $MODES; do
 	for t in "${TESTS[@]}"; do
 		n=$((n + 1))
 		work=$RESULTS/$mode/$t
+		# A results folder used before may hold an earlier run of this test (a failed test keeps its folder); its
+		# clock marks would be calibrated with this run's, so each test starts from an empty folder.
+		rm -rf -- "${work:?}"
 		mkdir -p "$work"
 		[ -z "$DIRTY" ] || bail "$t [$mode] would start after $DIRTY left state behind; run it in its own boot"
 		if [ ! -f "$HERE/$t.sh" ]; then
