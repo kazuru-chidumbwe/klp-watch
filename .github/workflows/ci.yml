@@ -3,9 +3,11 @@ name: ci
 on:
   push:
   pull_request:
-  # The kernel suite on all seven guests, every night (and on tags, through push).
+  # The kernel suite on all seven guests, every night (and on tags, through push). Off the start and the middle of
+  # the hour, when GitHub may delay or drop scheduled runs.
   schedule:
-    - cron: "40 2 * * *"
+    - cron: "23 2 * * *"
+    - cron: "53 6 9 12 *"   # one-off check that the schedule fires; removed once it has
   workflow_dispatch:
 
 permissions:
