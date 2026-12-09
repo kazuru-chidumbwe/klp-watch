@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 (2026-12-10)
 
 - New alert `trampoline-on-stack` and record `trampoline`: when a patch starts a transition, the tasks asleep
   under a BPF fexit or fmod_ret trampoline, and the function traced, once for each transition. Where
