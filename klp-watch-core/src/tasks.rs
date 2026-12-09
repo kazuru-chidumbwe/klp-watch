@@ -508,7 +508,10 @@ pub fn blocking(tasks: Vec<Task>, target_state: i64) -> Vec<Task> {
 /// busy for as long as a transition is held. After a scan that took `d`, the next one waits at least
 /// `d * (100 - max_percent) / max_percent`, and until then the last scan's tasks stand in. The first
 /// scan of a transition (a new patch or a new target) is never held back, so a stale list from
-/// another transition is never used and a new transition's blockers are not reported late.
+/// another transition is never used and a new transition's blockers are not reported late. Only the
+/// tasks not yet in the target state are kept and returned, as [`blocking`] gives them: the list that
+/// stands in is copied at each call, and a copy of every thread (64,000 on a busy host) would cost more
+/// CPU than the pacing saves.
 pub struct PacedScan {
     max_percent: u64,
     next_ns: u64,
@@ -524,9 +527,9 @@ impl PacedScan {
         }
     }
 
-    /// The tasks during transition `key` (patch, target state): a fresh `scan` when one is due or
-    /// the transition is not the one last scanned, else the last scan's tasks. `now` reads a
-    /// monotonic clock in ns, before and after the scan.
+    /// The tasks not yet in the target state during transition `key` (patch, target state): from a
+    /// fresh `scan` when one is due or the transition is not the one last scanned, else the last
+    /// scan's. `now` reads a monotonic clock in ns, before and after the scan.
     pub fn tasks(
         &mut self,
         key: (&str, i64),
@@ -541,7 +544,7 @@ impl PacedScan {
         {
             return tasks.clone();
         }
-        let tasks = scan();
+        let tasks = blocking(scan(), key.1);
         let end = now();
         let took = end.saturating_sub(start);
         let wait = took.saturating_mul(100 - self.max_percent) / self.max_percent;
@@ -956,6 +959,26 @@ mod tests {
         clock.set(10_000_000_000);
         p.tasks(("demo", 1), || clock.get(), scan);
         assert_eq!(scans.get(), 2, "due again at 10 s");
+    }
+
+    #[test]
+    fn paced_scan_keeps_only_the_tasks_off_target() {
+        let (clock, mut tasks) = paced_fixture();
+        let off = tasks[0].clone();
+        tasks.extend((2..1000).map(|tid| Task {
+            tid,
+            patch_state: 1,
+            ..off.clone()
+        }));
+        let mut p = PacedScan::new(10);
+        let scan = || {
+            clock.set(clock.get() + 1_000_000_000);
+            tasks.clone()
+        };
+        assert_eq!(p.tasks(("demo", 1), || clock.get(), scan), vec![off.clone()]);
+        clock.set(2_000_000_000);
+        let held = p.tasks(("demo", 1), || clock.get(), || unreachable!("scan held back"));
+        assert_eq!(held, vec![off], "the list that stands in holds only the task off target");
     }
 
     #[test]
