@@ -93,7 +93,9 @@ pub fn hint(code: &str) -> &'static str {
              `--no-state` accepts that a stalled transition is only a warning."
         }
         "enable-failed" => {
-            "Check the kernel log (dmesg) for the patch name and the reason; the fixes it carries are not applied."
+            "The fixes it carries are not applied. Check the kernel log (dmesg) for the patch name and the reason; \
+             a return of -16 (EBUSY) leaves no line there and means another transition was running: load it again \
+             once that one completes. See docs/alerts.md."
         }
         "transition-forced" => {
             "Confirm that the force was intended. A forced patch's module cannot be unloaded until the next reboot."

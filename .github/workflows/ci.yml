@@ -75,6 +75,41 @@ jobs:
           name: klp-watch-x86_64-linux
           path: target/release/klp-watch
 
+  build-arm64:
+    # A native aarch64 build, static like the release (musl), with the same pinned tools. Building on arm64 makes
+    # the eBPF object read probe arguments from arm64 registers. A build only: no arm64 kernel runs the kernel
+    # suite yet, so no arm64 binary is released.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
+          components: rust-src
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_STABLE }}
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: Install bpf-linker
+        run: |
+          curl -sSfL "https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-aarch64-unknown-linux-musl.tar.zst" \
+            | tar --zstd -x -C "$RUNNER_TEMP"
+          install -m 0755 "$(find "$RUNNER_TEMP" -type f -name bpf-linker | head -1)" "$HOME/.cargo/bin/bpf-linker"
+      - run: scripts/check-toolchain.sh
+      - run: cargo test -p klp-watch-core -p klp-watch-common
+      - run: cargo build --release --target aarch64-unknown-linux-musl
+      - name: The binary is a static aarch64 executable and runs
+        run: |
+          b=target/aarch64-unknown-linux-musl/release/klp-watch
+          file "$b" | tee /dev/stderr | grep -Eq 'ARM aarch64.*(statically|static-pie) linked'
+          "$b" --version
+      - uses: actions/upload-artifact@v7
+        with:
+          name: klp-watch-aarch64-linux
+          path: target/aarch64-unknown-linux-musl/release/klp-watch
+
   rules:
     # The Prometheus alert rules in contrib/prometheus: syntax, then the unit tests in klp-watch.rules.test.yml,
     # with promtool from the Prometheus image, pinned by digest.

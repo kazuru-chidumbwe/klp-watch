@@ -373,7 +373,7 @@ async fn main() -> anyhow::Result<()> {
                             tasks::holds_since(now, rep.transition_ms, Some(kernel.borrow().kernel_window_ns()));
                         tracer.kernel_holds(&mut rep.tasks, since);
                         let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
-                        tasks::explain(&mut rep.tasks, &rep.patch, &patched);
+                        tasks::explain_from_proc(Path::new(PROC), &mut rep.tasks, &rep.patch, &patched);
                         refresh.reported(&rep);
                         Some(rep)
                     }

@@ -12,6 +12,8 @@ that record. Every failure names the check that caught it, so a watched failure 
   oracle.py quiet --mode M --kmsg F --watch F         negative control: nothing happened, nothing reported
   oracle.py enable-failed --mode M --kmsg F --watch F --patch P --symbol S
                                                       a patch naming a missing symbol: entry, error return, nothing else
+  oracle.py enable-busy --mode M --kmsg F --watch F --patch P --insmod-err F
+                                                      a patch refused with -EBUSY during a held transition
   oracle.py probes --mode M --watch F --kprobes-before F --kprobes-during F --kprobes-after F --endbr F
                                                       the kernel's kprobe list against klp-watch's probe records
   oracle.py probe-functions                           the functions klp-watch probes, for lib.sh entry_endbr
@@ -481,8 +483,12 @@ def check_holds(kmsg, named, mode, holders, function, kernel_source):
     by_source = {}
     for t in tasks:
         by_source[t["hold"]["source"]] = by_source.get(t["hold"]["source"], 0) + 1
+    # How often an inferred reason for a task the kernel found holding names the function, kept apart from the
+    # kernel's reasons, so the inference can be measured against the kernel's verdict.
+    inferred = [t for t in on_fn if t["hold"]["source"] == "inferred"]
+    inferred_exact = [t for t in inferred if t in exact]
     return [f"hold sources {dict(sorted(by_source.items()))}; holder reports naming {function}: "
-            f"{len(exact)} of {len(on_fn)}"]
+            f"{len(exact)} of {len(on_fn)}; inferred naming {function}: {len(inferred_exact)} of {len(inferred)}"]
 
 
 def check_quiet(kmsg, watch, mode):
@@ -662,6 +668,48 @@ def check_enable_failed(kmsg, watch, mode, truth, patch, symbol, clock=(), bound
     return notes
 
 
+def check_enable_busy(kmsg, watch, mode, truth, patch, insmod_err, clock=(), bound_ms=BOUND_MS):
+    """A second patch enabled while another patch's transition is held: __klp_enable_patch returns -EBUSY before
+    it prints anything (kernel/livepatch/core.c), so the kernel's log has no line for it. The record of the failure
+    is insmod's own error, which the harness keeps. With eBPF klp-watch must report the second patch's
+    klp_enable_patch entry and its -EBUSY return, and no new transition; in both modes it must not leave the second
+    patch reported as present."""
+    if "busy" not in insmod_err.lower():
+        raise Fail("premise", f"insmod of {patch} did not fail with EBUSY: {insmod_err.strip()!r}")
+    if any(r[3] in (f"livepatch: enabling patch '{patch}'", f"livepatch: failed to enable patch '{patch}'")
+           for r in kmsg):
+        raise Fail("premise", f"the kernel logged an enable of {patch}: it was not refused as busy")
+    insmod = [r[1] for r in kmsg if r[3].startswith(f"klpw-test: insmod {patch}")]
+    if not insmod:
+        raise Fail("premise", f"no insmod line for {patch} in the kernel log")
+    klp = common(watch)
+    notes = []
+    if mode == "noebpf":
+        if klp or any(r["event"] == "probe" for r in watch):
+            raise Fail("mode", "polling mode printed probe or kernel event lines")
+    else:
+        mono, unc_ms, cal = to_mono(clock)
+        limit = (bound_ms + unc_ms) * 1e6
+        start = mono(insmod[-1])
+        after = [r for r in klp if r["ts_ns"] >= start - limit]
+        enables = [r for r in after if r["function"] == "klp_enable_patch"]
+        got = ["ret" if r.get("ret") is not None else "entry" for r in enables]
+        if got != ["entry", "ret"]:
+            raise Fail("missing" if len(got) < 2 else "extra",
+                       f"klp_enable_patch events after the insmod: {got}, expected entry and return")
+        ret = enables[1]["ret"]
+        if ret != -errno.EBUSY:
+            raise Fail("ret", f"klp_enable_patch returned {ret}, insmod failed with -EBUSY ({-errno.EBUSY})")
+        new = [r["function"] for r in after if r["function"] in ("klp_init_transition", "klp_start_transition")]
+        if new:
+            raise Fail("extra", f"a new transition reported after the refused enable: {new}")
+        notes.append(f"ret={ret} entry_after_insmod_ms={(enables[0]['ts_ns'] - start) / 1e6:.3f}")
+    check_final(watch, truth)
+    seen = any(r["event"] == "sysfs" and r["patch"] == patch and r["present"] for r in watch)
+    notes.append(f"sysfs: {patch} {'seen briefly' if seen else 'not seen'}")
+    return notes
+
+
 # ---------------------------------------------------------------- sysfs
 
 def read_sysfs(root="/sys/kernel/livepatch"):
@@ -831,6 +879,42 @@ def k2_cases():
               ("enable-failed: entry before insmod", failed(edit(lambda w: w[2].update(ts_ns=20_000_000))), "timing"),
               ("enable-failed: still reported present", failed(edit(lambda w: w.pop(5))), "sysfs"),
               ("enable-failed: polling printed events", failed(ew, mode="noebpf"), "mode")]
+
+    # A second patch refused with -EBUSY while the first one's transition is held: no kernel line for it.
+    q = "test_klp_livepatch"
+    bk = [(0, 10_000, 6, "klpw-test: insmod test_klp_callbacks_demo "),
+          (1, 10_500, 5, "livepatch: enabling patch 'test_klp_callbacks_demo'"),
+          (2, 50_000, 6, f"klpw-test: insmod {q}  (expected to fail)")]
+    busy_err = f"insmod: ERROR: could not insert module {q}.ko: Device or resource busy\n"
+    bw = [start, prec[0], ev(10_100), ev(10_400, ret=0),
+          dict(ev(10_450), function="klp_init_transition", arg=1),
+          dict(ev(10_470), function="klp_start_transition"),
+          dict(ev(49_000), function="klp_try_complete_transition"),
+          ev(50_200), ev(50_300, ret=-errno.EBUSY),
+          dict(ev(51_000), function="klp_try_complete_transition"),
+          {"event": "sysfs", "wall_ns": 0, "patch": q, "present": True, "enabled": "0", "transition": "0"},
+          {"event": "sysfs", "wall_ns": 0, "patch": q, "present": False}, stop(8)]
+    bquiet = [start, bw[10], bw[11], stop(0)]
+
+    def busy(w=bw, k=bk, mode="ebpf", err=busy_err):
+        return lambda: check_enable_busy(k, w, mode, {}, q, err)
+
+    def bedit(fn):
+        w = copy.deepcopy(bw)
+        fn(w)
+        w[-1]["events"] = sum(r["event"] == "klp" for r in w)
+        return w
+    cases += [("enable-busy: clean", busy(), None),
+              ("enable-busy: polling, clean", busy(bquiet, mode="noebpf"), None),
+              ("enable-busy: insmod failed otherwise", busy(err="insmod: ERROR: ... Invalid parameters\n"), "premise"),
+              ("enable-busy: the kernel logged the enable",
+               busy(k=bk + [(3, 50_100, 5, f"livepatch: enabling patch '{q}'")]), "premise"),
+              ("enable-busy: return 0", busy(bedit(lambda w: w[8].update(ret=0))), "ret"),
+              ("enable-busy: no return event", busy(bedit(lambda w: w.pop(8))), "missing"),
+              ("enable-busy: a new transition reported",
+               busy(bedit(lambda w: w.insert(8, dict(ev(50_250), function="klp_init_transition", arg=1)))), "extra"),
+              ("enable-busy: still reported present", busy(bedit(lambda w: w.pop(11))), "sysfs"),
+              ("enable-busy: polling printed events", busy(bw, mode="noebpf"), "mode")]
 
     # Probes on a kernel with klp_check_and_switch_task: the hold probes are expected too.
     with_hold = sorted(EXPECTED_PROBES + HOLD_PROBES)
@@ -1099,6 +1183,7 @@ def main():
     ap.add_argument("--text")
     ap.add_argument("--wait", type=float, default=300.0)
     ap.add_argument("--symbol")
+    ap.add_argument("--insmod-err", help="enable-busy: the file holding insmod's error")
     ap.add_argument("--kprobes-before")
     ap.add_argument("--kprobes-during")
     ap.add_argument("--kprobes-after")
@@ -1152,6 +1237,11 @@ def main():
             elif a.cmd == "enable-failed":
                 notes = check_enable_failed(kmsg, watch, a.mode, read_sysfs() or {}, a.patch, a.symbol,
                                             read_clock(a.clock), a.bound_ms)
+            elif a.cmd == "enable-busy":
+                with open(a.insmod_err, encoding="utf-8") as f:
+                    insmod_err = f.read()
+                notes = check_enable_busy(kmsg, watch, a.mode, read_sysfs() or {}, a.patch, insmod_err,
+                                          read_clock(a.clock), a.bound_ms)
             else:
                 raise SystemExit(f"unknown command {a.cmd}")
     except Fail as e:

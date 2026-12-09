@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Without the kernel's reason (no eBPF, no BTF, or before the kernel's next try), the reason a task holds a
+  transition is inferred from its stack, read for each holding task, and no longer from the wait channel alone
+  unless `--stacks` was given. The wait channel names only the innermost function, so a task asleep in a function
+  called from a changed one was reported as `unknown`: in the 0.4.1 kernel tests this was every inferred reason
+  for the busy kworker. The stack is still printed only with `--stacks`.
+- Kernel tests: `test-enable-busy`, a second patch loaded while a transition is held, which the kernel refuses
+  with -EBUSY without a log line. The oracle's self-test has 86 cases, and the blocked-task note counts how often
+  an inferred reason names the function the kernel found.
+- CI: a native aarch64 build (static, musl) with the unit tests, on GitHub's arm64 runners. No arm64 binary is
+  released until the kernel suite runs on an arm64 kernel.
 - Kernel tests: each test starts from an empty results folder. When `--results` named a folder used before,
   a test that had failed there kept its clock marks, and the next run calibrated the clocks with marks from an
   earlier boot, so it could report a drift that never happened and decline to judge timing. Tests only; the
