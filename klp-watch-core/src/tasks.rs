@@ -975,10 +975,21 @@ mod tests {
             clock.set(clock.get() + 1_000_000_000);
             tasks.clone()
         };
-        assert_eq!(p.tasks(("demo", 1), || clock.get(), scan), vec![off.clone()]);
+        assert_eq!(
+            p.tasks(("demo", 1), || clock.get(), scan),
+            vec![off.clone()]
+        );
         clock.set(2_000_000_000);
-        let held = p.tasks(("demo", 1), || clock.get(), || unreachable!("scan held back"));
-        assert_eq!(held, vec![off], "the list that stands in holds only the task off target");
+        let held = p.tasks(
+            ("demo", 1),
+            || clock.get(),
+            || unreachable!("scan held back"),
+        );
+        assert_eq!(
+            held,
+            vec![off],
+            "the list that stands in holds only the task off target"
+        );
     }
 
     #[test]
