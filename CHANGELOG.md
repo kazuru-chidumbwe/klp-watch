@@ -15,6 +15,10 @@
   Debian 12 and 13 guests), and the midpoint put every kernel line about 1.2 ms late, which the timing results
   showed as Debian's larger gaps. Recomputed from saved runs, Debian's worst gap per test falls from 0.68 and
   0.77 ms to 0.08 and 0.04 ms; the other kernels move by microseconds. Tests only.
+- Tests: mutation testing of the core library with cargo-mutants 27.1.0. Of 704 mutants, 667 are caught by the
+  unit tests (665 fail a test, 2 time out), 35 do not build, and 2 survive; neither can change behaviour, since the
+  tracker's stored report always belongs to the transition that is open. 16 tests were added for the 51 that
+  survived the first run; one clock calculation moved into its own function so it can be tested. Tests only.
 - CI: a native aarch64 build (static, musl) with the unit tests, on GitHub's arm64 runners. No arm64 binary is
   released until the kernel suite runs on an arm64 kernel.
 - Kernel tests: each test starts from an empty results folder. When `--results` named a folder used before,

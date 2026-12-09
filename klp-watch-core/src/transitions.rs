@@ -536,6 +536,43 @@ mod tests {
     }
 
     #[test]
+    fn a_reversed_disable_completes_as_patched() {
+        let m = feed(
+            &[
+                k("klp_init_transition", 0, Some("unpatched")),
+                k("klp_reverse_transition", 100, None),
+                k("klp_complete_transition", 300, None),
+            ],
+            true,
+        );
+        only(
+            &m,
+            &[("patched", "completed", 1), ("unpatched", "reversed", 1)],
+        );
+    }
+
+    #[test]
+    fn every_record_of_the_first_round_belongs_to_it() {
+        let start = Record::Start {
+            version: "x".into(),
+            kernel: "x".into(),
+            wall_ns: 0,
+        };
+        // Two disables already running at the start, read in the same round: both read enabled 0.
+        let m = feed(
+            &[
+                start,
+                s("p", 10, "0", "1", true),
+                s("q", 10, "0", "1", true),
+                s("p", 500, "", "", false),
+                s("q", 500, "", "", false),
+            ],
+            false,
+        );
+        only(&m, &[("unpatched", "ended", 2)]);
+    }
+
+    #[test]
     fn prometheus_histogram_is_cumulative() {
         let mut m = feed(
             &[

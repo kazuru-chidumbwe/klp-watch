@@ -290,6 +290,51 @@ mod tests {
         );
     }
 
+    /// struct task_struct holding a chain of `levels` anonymous structs, each one byte into its parent, the last
+    /// holding `leaf` one byte in.
+    fn nested(levels: u32) -> Vec<u8> {
+        let mut b = Builder::new();
+        b.ty("int", 1, 0, false, 4);
+        b.words(&[0x0100_0020]);
+        for i in 0..levels {
+            b.ty("", KIND_STRUCT, 1, false, 8);
+            if i + 1 == levels {
+                b.member("leaf", 1, 8);
+            } else {
+                b.member("", 3 + i, 8);
+            }
+        }
+        b.ty("task_struct", KIND_STRUCT, 1, false, 64);
+        b.member("", 2, 8);
+        b.build()
+    }
+
+    #[test]
+    fn anonymous_members_add_up_to_eight_levels() {
+        // Eight levels deep: found, at the sum of the offsets on the way.
+        assert_eq!(member_offset(&nested(8), "task_struct", "leaf"), Ok(9));
+        assert_eq!(member_offset(&nested(1), "task_struct", "leaf"), Ok(2));
+        // Nine: past the limit, so a cycle in damaged BTF cannot recurse without end.
+        assert!(
+            member_offset(&nested(9), "task_struct", "leaf")
+                .unwrap_err()
+                .contains("no member")
+        );
+    }
+
+    #[test]
+    fn plain_members_of_a_kind_flag_struct_and_empty_namesakes() {
+        let mut b = Builder::new();
+        b.ty("int", 1, 0, false, 4);
+        b.words(&[0x0100_0020]);
+        // An empty struct of the same name comes first and is passed over.
+        b.ty("task_struct", KIND_STRUCT, 0, false, 0);
+        // With the kind flag, an offset whose low byte is set is still a plain member.
+        b.ty("task_struct", KIND_STRUCT, 1, true, 64);
+        b.member("pid", 1, 32);
+        assert_eq!(member_offset(&b.build(), "task_struct", "pid"), Ok(4));
+    }
+
     /// On a machine with kernel BTF, the real task_struct has a pid past its first fields.
     #[test]
     fn running_kernel_if_available() {

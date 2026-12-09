@@ -319,6 +319,8 @@ mod tests {
             Target::Slack("https://hooks.example.invalid/s".into())
         );
         assert_eq!(t[2].kind(), "teams");
+        assert_eq!(t[0].url(), "https://example.invalid/a");
+        assert_eq!(t[2].url(), "https://t.example.invalid/x");
         let e = parse_targets("pager https://secret.example.invalid/token").unwrap_err();
         assert!(e.contains("line 1") && !e.contains("secret"), "{e}");
         assert!(parse_targets("slack ftp://x").is_err());
@@ -470,6 +472,94 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("3 earlier notification(s)")
+        );
+    }
+
+    #[test]
+    fn alerts_are_kept_apart_by_code_and_patch() {
+        let mut n = Notifier::new(Policy::default());
+        let ev = |code: &str, patch| alert(Severity::Critical, code, patch, AlertState::Event);
+        assert!(n.decide(&ev("enable-failed", Some("p")), 100).is_some());
+        // Another patch, or another code, is not held back by the first one's cool-down.
+        assert!(n.decide(&ev("enable-failed", Some("q")), 101).is_some());
+        assert!(n.decide(&ev("forced-transition", Some("p")), 102).is_some());
+        assert!(n.decide(&ev("enable-failed", Some("p")), 103).is_none());
+    }
+
+    #[test]
+    fn a_firing_alert_below_the_minimum_or_ok_is_not_sent() {
+        let firing = |sev, code: &str| alert(sev, code, Some("p"), AlertState::Firing);
+        let mut n = Notifier::new(Policy {
+            min_severity: Severity::Critical,
+            ..Policy::default()
+        });
+        assert!(
+            n.decide(&firing(Severity::Warning, "module-without-patch"), 1)
+                .is_none()
+        );
+        let mut n = Notifier::new(Policy {
+            min_severity: Severity::Ok,
+            ..Policy::default()
+        });
+        assert!(n.decide(&firing(Severity::Ok, "status"), 1).is_none());
+        assert!(
+            n.decide(&firing(Severity::Warning, "module-without-patch"), 2)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_alert_record_becomes_an_alert() {
+        let r = Record::Alert {
+            wall_ns: 5,
+            severity: Severity::Warning,
+            code: "transition-stalled".into(),
+            patch: Some("p".into()),
+            message: "m".into(),
+            state: AlertState::Firing,
+            hint: Some("h".into()),
+        };
+        let a = Alert::from_record(&r).unwrap();
+        assert_eq!(
+            (
+                a.severity,
+                a.code.as_str(),
+                a.patch.as_deref(),
+                a.message.as_str(),
+                a.state,
+                a.wall_ns,
+                a.hint.as_deref()
+            ),
+            (
+                Severity::Warning,
+                "transition-stalled",
+                Some("p"),
+                "m",
+                AlertState::Firing,
+                5,
+                Some("h")
+            )
+        );
+        let other = Record::Start {
+            version: "x".into(),
+            kernel: "x".into(),
+            wall_ns: 0,
+        };
+        assert!(Alert::from_record(&other).is_none());
+    }
+
+    #[test]
+    fn mail_subject_has_no_line_breaks() {
+        let mut a = alert(Severity::Critical, "enable-failed", None, AlertState::Event);
+        a.message = "first\nsecond\r".into();
+        let s = Send {
+            alert: a,
+            suppressed_before: 0,
+        };
+        let m = mail_message(&["ops@example.invalid".into()], &s, "h1");
+        assert!(
+            m.contains("\nSubject: [klp-watch] [CRITICAL] h1: firstsecond\n"),
+            "{m}"
         );
     }
 }

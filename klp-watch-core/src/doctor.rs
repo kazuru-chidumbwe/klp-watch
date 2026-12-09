@@ -1112,6 +1112,104 @@ mod tests {
     }
 
     #[test]
+    fn reading_every_task_needs_root_or_a_dac_capability() {
+        let mut f = facts(|_| {});
+        f.caps = 0;
+        assert!(f.reads_all_tasks(), "root");
+        f.euid = Some(1000);
+        assert!(!f.reads_all_tasks());
+        f.caps = 1 << CAP_DAC_OVERRIDE;
+        assert!(f.reads_all_tasks());
+        f.caps = 1 << CAP_DAC_READ_SEARCH;
+        assert!(f.reads_all_tasks());
+        f.caps = 0;
+        assert_eq!(level(&evaluate(&f), "tasks"), Level::Info);
+        f.euid = Some(0);
+        assert_eq!(level(&evaluate(&f), "tasks"), Level::Ok);
+    }
+
+    #[test]
+    fn tracefs_prefers_its_own_mount_and_skips_short_lines() {
+        let mounts = |text: &'static str| {
+            facts(move |r| fs::write(r.join("proc/self/mounts"), text).unwrap())
+        };
+        let f = mounts(
+            "none\ntracefs /sys/kernel/debug/tracing tracefs rw 0 0\nshort line\ntracefs /sys/kernel/tracing tracefs rw 0 0\n",
+        );
+        assert_eq!(f.tracefs.as_deref(), Some("/sys/kernel/tracing"));
+        let f = mounts("tracefs /sys/kernel/debug/tracing tracefs rw 0 0\n");
+        assert_eq!(f.tracefs.as_deref(), Some("/sys/kernel/debug/tracing"));
+    }
+
+    #[test]
+    fn hold_reason_without_a_lookup_and_unknown_lockdown() {
+        let mut f = facts(|_| {});
+        f.kallsyms = None;
+        f.task_pid_offset = Some(Ok(2432));
+        let r = evaluate(&f);
+        let c = r.checks.iter().find(|c| c.id == "hold-reason").unwrap();
+        assert_eq!(
+            c.message,
+            "inferred from /proc: klp_check_and_switch_task was not looked up"
+        );
+        let mut f = facts(|_| {});
+        f.lockdown = Some("newlevel".into());
+        assert_eq!(level(&evaluate(&f), "lockdown"), Level::Info);
+    }
+
+    #[test]
+    fn text_report_and_messages() {
+        let msg = |r: &Report, id: &str| {
+            r.checks
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap()
+                .message
+                .clone()
+        };
+        let mut f = facts(|_| {});
+        f.attach = Some(attached_all());
+        let r = evaluate(&f);
+        assert_eq!(msg(&r, "privileges"), "root");
+        let n = PROBES.len();
+        assert_eq!(msg(&r, "probes"), format!("{n} of {n} attached"));
+        let text = r.text();
+        assert!(
+            text.contains("  ok    livepatch   /sys/kernel/livepatch present\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Known quirks"), "{text}");
+        assert!(text.ends_with("\nRecommended: klp-watch agent\n"), "{text}");
+        // Not root, but allowed to load eBPF.
+        let mut g = f.clone();
+        g.euid = Some(998);
+        assert!(msg(&evaluate(&g), "privileges").starts_with("may load eBPF"));
+        // A quirk is listed.
+        let mut g = f.clone();
+        g.ksplice = true;
+        let text = evaluate(&g).text();
+        assert!(
+            text.contains("\nKnown quirks:\n  - Ksplice found"),
+            "{text}"
+        );
+        // Polling, and nothing at all.
+        let mut g = f.clone();
+        g.lockdown = Some("confidentiality".into());
+        assert!(
+            evaluate(&g)
+                .text()
+                .ends_with("\nRecommended: klp-watch agent --no-ebpf\n")
+        );
+        let mut g = f.clone();
+        g.livepatch_sysfs = false;
+        assert!(
+            evaluate(&g)
+                .text()
+                .ends_with("\nRecommended: nothing to run on this kernel\n")
+        );
+    }
+
+    #[test]
     fn json_has_schema_and_modes() {
         let mut f = facts(|_| {});
         f.attach = Some(attached_all());

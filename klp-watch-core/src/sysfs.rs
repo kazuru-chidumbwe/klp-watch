@@ -109,6 +109,7 @@ mod tests {
 
         patch(dir.path(), "livepatch_sample", "1", "0");
         let after = read(dir.path()).unwrap();
+        assert!(!after["livepatch_sample"].in_transition());
         let changes = diff(&during, &after);
         assert_eq!(
             changes,

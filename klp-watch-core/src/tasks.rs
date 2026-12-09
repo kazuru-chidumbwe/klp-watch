@@ -693,6 +693,7 @@ mod tests {
         // A report with every reason from the kernel, or with no tasks, is not watched.
         let mut r = HoldRefresh::default();
         r.reported(&again);
+        assert!(r.last.is_none());
         assert_eq!(r.refresh(Some(("p", 1)), 2_400, verdict(3)), None);
     }
 
@@ -947,6 +948,16 @@ mod tests {
         let r = tr.poll(5_500_000_000, None, s).unwrap();
         assert!(r.tasks.is_empty() && r.patch == "p");
         assert!(tr.poll(6_500_000_000, None, s).is_none());
+    }
+
+    #[test]
+    fn tracker_counts_the_running_transitions_age() {
+        let mut tr = BlockTracker::new(2_000_000_000);
+        assert_eq!(tr.elapsed_ms(5_000_000_000), None);
+        assert!(tr.poll(1_000_000_000, Some(("p", 1)), Vec::new).is_none());
+        assert_eq!(tr.elapsed_ms(3_500_000_000), Some(2_500));
+        assert!(tr.poll(4_000_000_000, None, Vec::new).is_none());
+        assert_eq!(tr.elapsed_ms(5_000_000_000), None);
     }
 
     #[test]

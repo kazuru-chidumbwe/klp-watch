@@ -1055,6 +1055,7 @@ mod tests {
         assert!(text.contains("klp_watch_status 2\n"), "{text}");
         assert!(text.contains("klp_watch_kernel_info{release=\"test\"} 1\n"));
         assert!(text.contains("klp_watch_patch_transition{patch=\"test_klp_callbacks_demo\"} 1\n"));
+        assert!(text.contains("klp_watch_patch_transition{patch=\"livepatch_sample\"} 0\n"));
         assert!(text.contains(
             "klp_watch_patch_transition_seconds{patch=\"test_klp_callbacks_demo\"} 800\n"
         ));
@@ -1079,6 +1080,48 @@ mod tests {
             !text.contains("klp_watch_patch_replace{"),
             "no series before Linux 6.11"
         );
+    }
+
+    #[test]
+    fn nagios_names_the_worst_findings_and_text_lists_them_all() {
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), TRIXIE_B);
+        let mut i = inputs(read_patches(d.path()), vec!["old_patch".to_string()]);
+        i.transition_since = BTreeMap::from([("test_klp_callbacks_demo".to_string(), 200)]);
+        let r = evaluate(i);
+        assert_eq!(r.status, Severity::Critical);
+        let of = |sev| -> Vec<&str> {
+            r.findings
+                .iter()
+                .filter(|f| f.severity == sev)
+                .map(|f| f.message.as_str())
+                .collect()
+        };
+        let (crit, warn) = (of(Severity::Critical), of(Severity::Warning));
+        assert!(!crit.is_empty() && !warn.is_empty());
+        let line = r.nagios_line();
+        assert!(crit.iter().all(|m| line.contains(m)), "{line}");
+        assert!(warn.iter().all(|m| !line.contains(m)), "{line}");
+        let text = r.text();
+        assert!(crit.iter().chain(&warn).all(|m| text.contains(m)), "{text}");
+        assert!(!text.contains("is absent"));
+        assert!(text.contains("kernel taint K is set"));
+        // Without sysfs the text says so; without taint K it says nothing of it.
+        let mut i = inputs(read_patches(Path::new("/nonexistent/livepatch")), vec![]);
+        i.tainted_livepatch = Some(false);
+        let text = evaluate(i).text();
+        assert!(text.contains("/sys/kernel/livepatch is absent"), "{text}");
+        assert!(!text.contains("taint K"), "{text}");
+    }
+
+    #[test]
+    fn write_atomic_replaces_the_file_and_leaves_no_temporary() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("klp_watch.prom");
+        write_atomic(&p, "a 1\n").unwrap();
+        write_atomic(&p, "a 2\n").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "a 2\n");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 
     #[test]
