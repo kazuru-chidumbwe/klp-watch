@@ -36,15 +36,13 @@ and `doctor` are for people and may change in any release.
 3. **eBPF probes in C (libbpf, CO-RE).** User space stays in Rust; distributions can then build klp-watch with their
    stable toolchains, and the patch name is read from the kernel's own records.
 4. **Package repositories.** Launchpad PPA, Fedora COPR, openSUSE OBS and the AUR, then the official archives.
-5. **Vendor coverage report.** The CVEs a vendor says its loaded live patches fix, read from the vendor's own tools,
-   always labelled as the vendor's statement.
 
 ## Later
 
-6. **Fleet deployment.** An Ansible role, a Kubernetes DaemonSet and a Helm chart; the agent with `CAP_BPF` and
+5. **Fleet deployment.** An Ansible role, a Kubernetes DaemonSet and a Helm chart; the agent with `CAP_BPF` and
    `CAP_PERFMON` instead of full root.
-7. **Transition timeline.** A timeline export for Perfetto.
-8. **Upstream.** A small `klpstat` tool for the BPF tools collection, and kernel tracepoints for live patch events,
+6. **Transition timeline.** A timeline export for Perfetto.
+7. **Upstream.** A small `klpstat` tool for the BPF tools collection, and kernel tracepoints for live patch events,
    so that watching live patches no longer depends on kprobes.
 
 Ideas and requests are welcome as issues; see [CONTRIBUTING.md](CONTRIBUTING.md).
