@@ -100,3 +100,56 @@ expected to fail: the harness took the tail jump `jmpq` to `klp_start_transition
 6bb5138 corrects (the suite then passes on all seven kernels, openSUSE Leap 15.6 included). Two more rounds are not
 counted: git.kernel.org refused the host for 42 minutes, so the harness stopped before any test, unable to fetch the
 test modules.
+
+## v0.4.2 (release commit 72c4258)
+
+The release binary (sha256 prefix daeeb05e732da0d9), from the release tarball, in throwaway KVM guests on seven
+kernels, 9-10 Dec 2026.
+
+### Kernel test suite, 12 rounds
+
+`tests/kernel/run-tests.sh`, 21 tests in both modes, 12 rounds on each kernel: 84 runs of 42 results each. No test
+failed and every result was the same in all 12 rounds. Three tests per mode are skipped by declaration in every run:
+`test-forced`, which runs apart on a fresh boot, and two that need eBPF or only one mode. The expected failure is
+`test-reverse` with eBPF where the compiler folded `klp_start_transition` into `klp_reverse_transition`. The time
+difference is the largest gap between a klp-watch event and the kernel log line it matches in one test, as the
+median and the maximum over all tests and rounds; the oracle's bound is 10 ms.
+
+| Distribution | Kernel | Passed, eBPF | Passed, polling | Expected failures | Time difference, median / maximum |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 22.04 | 5.15.0-204 | 17 of 18 | 18 of 18 | 1 | 0.13 / 2.42 ms |
+| Ubuntu 24.04 | 6.8.0-147 | 18 of 18 | 18 of 18 | 0 | 0.04 / 1.43 ms |
+| Ubuntu 26.04 | 7.0.0-44 | 17 of 18 | 18 of 18 | 1 | 0.06 / 6.39 ms |
+| Debian 12 | 6.1.0-57 | 17 of 18 | 18 of 18 | 1 | 0.08 / 0.42 ms |
+| Debian 13 | 6.12.118 | 17 of 18 | 18 of 18 | 1 | 0.06 / 1.26 ms |
+| Rocky Linux 9 | 5.14.0-741.22.1 | 18 of 18 | 18 of 18 | 0 | 0.04 / 0.36 ms |
+| openSUSE Leap 15.6 | 6.4.0-150600.23.103 | 18 of 18 | 18 of 18 | 0 | 0.05 / 0.78 ms |
+
+`test-ring-pressure` ran klp-watch's programs 5,000 times while it was paused: in all 84 runs klp-watch reported
+4,681 events (the ring's capacity) and 319 counted drops. `test-forced` passed on a fresh boot of each kernel in both
+modes. Against the same census at commit 5d10b3c, the only change is the new `test-enable-busy`
+passing: 168 results, 12 rounds by seven kernels by two modes.
+
+The unit tier (`cargo test -p klp-watch-core -p klp-watch-common`) passed 156 tests: 129 in the library, 21
+property tests and 6 replays of real agent runs. Planted faults: each of 38 broken behaviours of the core library
+failed a unit test; each of seven broken builds failed the named kernel check on Debian 12 and on Rocky Linux 9
+(14 of 14). The oracle's self-test passed its 86 cases: 56 planted errors, 20 clean runs and 10 inputs with known
+values.
+
+### Cost
+
+The agent from the release binary, in guests with four virtual CPUs and 4 GiB of memory, one hour idle and one hour
+with 12 enable and disable cycles and three transitions held for 120 s, read every 10 s.
+
+| Distribution | Mode | CPU, mean | CPU time in 2 h | CPU, highest 10 s | Memory, median / maximum |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 24.04 | eBPF | 0.31% | 22.4 s | 8.6% | 3.26 / 3.27 MiB |
+| Ubuntu 24.04 | eBPF with stacks | 0.31% | 22.2 s | 7.8% | 3.26 / 3.27 MiB |
+| Ubuntu 24.04 | polling | 0.22% | 15.7 s | 3.6% | 1.95 / 2.02 MiB |
+| Rocky Linux 9 | eBPF | 0.16% | 11.8 s | 1.7% | 5.22 / 5.23 MiB |
+| Rocky Linux 9 | eBPF with stacks | 0.18% | 13.0 s | 2.2% | 5.22 / 5.25 MiB |
+| Rocky Linux 9 | polling | 0.15% | 11.1 s | 1.6% | 3.97 / 4.01 MiB |
+
+On Ubuntu 24.04 with 64,000 extra threads and a status round every second, the agent used 1.88% of one CPU with no
+extra threads and 10.73% with them in eBPF mode (1.82% and 10.57% polling), and at most 3,404 kB of memory (2,244 kB polling). Reading one holding
+task's stack took about 20 µs.
