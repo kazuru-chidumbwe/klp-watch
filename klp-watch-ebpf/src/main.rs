@@ -3,16 +3,16 @@
 
 use aya_ebpf::{
     helpers::{
-        bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_ktime_get_ns, bpf_probe_read_kernel,
-        bpf_probe_read_kernel_str_bytes,
+        bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_get_current_task, bpf_ktime_get_ns,
+        bpf_probe_read_kernel, bpf_probe_read_kernel_str_bytes,
     },
     macros::{kprobe, kretprobe, map},
     maps::{Array, LruHashMap, PerCpuArray, RingBuf},
     programs::{ProbeContext, RetProbeContext},
 };
 use klp_watch_common::{
-    DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry, kind, offset, verdict,
-    verdict_index,
+    DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry, UPDATES_MAX, kind,
+    offset, switch, verdict, verdict_index,
 };
 
 #[map]
@@ -131,6 +131,25 @@ static PENDING: PerCpuArray<[u64; 2]> = PerCpuArray::with_max_entries(1, 0);
 #[map]
 static VERDICTS: PerCpuArray<u64> = PerCpuArray::with_max_entries(verdict::COUNT, 0);
 
+/// How tasks were switched, per CPU (klp_watch_common::switch).
+#[map]
+static SWITCHES: PerCpuArray<u64> = PerCpuArray::with_max_entries(switch::COUNT, 0);
+
+#[inline(always)]
+fn count_switch(route: u32) {
+    if let Some(count) = SWITCHES.get_ptr_mut(route) {
+        // SAFETY: a per-CPU slot is only written by programs running on this CPU, and none of them is interrupted by
+        // another (kprobe programs do not nest on one CPU).
+        unsafe { *count += 1 };
+    }
+}
+
+#[inline(always)]
+fn current_task() -> u64 {
+    // SAFETY: the helper takes no arguments and returns the running task's address.
+    unsafe { bpf_get_current_task() }
+}
+
 #[kprobe]
 pub fn on_check_and_switch_task(ctx: ProbeContext) -> u32 {
     // int klp_check_and_switch_task(struct task_struct *task, void *arg)
@@ -155,6 +174,13 @@ pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
     };
     // SAFETY: as above; the slot is cleared so a return without its entry is never matched to an older call.
     let [task, arg] = unsafe { core::mem::replace(&mut *slot, [0, 0]) };
+    if ret == 0 && task != 0 {
+        count_switch(if task == current_task() {
+            switch::SELF
+        } else {
+            switch::CHECK
+        });
+    }
     let pid_off = OFFSETS.get(offset::TASK_PID).copied().unwrap_or(0);
     if task == 0 || pid_off == 0 {
         return 0;
@@ -184,6 +210,53 @@ pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
         }
     }
     let _ = HOLDS.insert(&tid, &entry, 0);
+    0
+}
+
+/// The task and its `patch_state` at the entry of `klp_update_patch_state`, by the caller's thread id.
+#[map]
+static UPDATES: LruHashMap<u32, [u64; 2]> = LruHashMap::with_max_entries(UPDATES_MAX, 0);
+
+#[inline(always)]
+fn patch_state(task: u64) -> Option<i32> {
+    let off = OFFSETS.get(offset::TASK_PATCH_STATE).copied().unwrap_or(0);
+    if task == 0 || off == 0 {
+        return None;
+    }
+    // SAFETY: bpf_probe_read_kernel checks the read; a fault returns an error.
+    unsafe { bpf_probe_read_kernel((task + u64::from(off)) as *const i32) }.ok()
+}
+
+#[kprobe]
+pub fn on_update_patch_state(ctx: ProbeContext) -> u32 {
+    // void klp_update_patch_state(struct task_struct *task)
+    let Some(task) = ctx.arg::<u64>(0) else {
+        return 0;
+    };
+    if let Some(state) = patch_state(task) {
+        let tid = bpf_get_current_pid_tgid() as u32;
+        let _ = UPDATES.insert(&tid, &[task, state as u32 as u64], 0);
+    }
+    0
+}
+
+#[kretprobe]
+pub fn on_update_patch_state_ret(_ctx: RetProbeContext) -> u32 {
+    let tid = bpf_get_current_pid_tgid() as u32;
+    // SAFETY: the value is copied out at once and the entry removed; only this thread writes its own key.
+    let Some([task, before]) = (unsafe { UPDATES.get(&tid) }).copied() else {
+        return 0;
+    };
+    let _ = UPDATES.remove(&tid);
+    if let Some(after) = patch_state(task)
+        && after as u32 as u64 != before
+    {
+        count_switch(if task == current_task() {
+            switch::EXIT
+        } else {
+            switch::FORCED
+        });
+    }
     0
 }
 

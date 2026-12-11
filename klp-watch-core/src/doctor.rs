@@ -12,7 +12,7 @@ use std::{
     path::Path,
 };
 
-use klp_watch_common::{HOLD_PROBES, PROBES};
+use klp_watch_common::{HOLD_PROBES, PROBES, SWITCH_PROBES};
 use serde::Serialize;
 
 use crate::tasks::TrampolineEffect;
@@ -160,6 +160,7 @@ pub fn probe_symbols(kallsyms: &str) -> BTreeSet<String> {
     let wanted: BTreeSet<&str> = PROBES
         .iter()
         .chain(HOLD_PROBES.iter())
+        .chain(SWITCH_PROBES.iter())
         .map(|p| p.function)
         .collect();
     kallsyms

@@ -12,7 +12,10 @@
 # eBPF every one has at least one pass and the held one more than one, the pass histogram counts what the duration
 # histogram counts, and where the hold probes attached the held transition's verdicts include the busy kworker
 # sleeping in the function the patch changes, which `klp_watch_task_checks_total` shows too. Without eBPF no line
-# has passes or verdicts. Every duration series has its 15 s bucket.
+# has passes or verdicts. Every duration series has its 15 s bucket. Where the switch probes attached, every line with
+# verdicts also says how its tasks were switched: the stack check's switches split into those from a pass and those
+# the task made itself, exactly the switched verdicts; none forced; at least one task switched in each completed
+# transition; and `klp_watch_task_switches_total` has every route.
 . "$(dirname "$0")/lib.sh"
 test_init
 P=test_klp_callbacks_demo
@@ -84,9 +87,12 @@ kill -TERM "$WATCH_PID"; rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=
 hold_ret='"function":"klp_check_and_switch_task","program":"on_check_and_switch_task_ret","on_return":true,"attached":true'
 holds=0
 grep -q "$hold_ret" "$KLPW_WORK/agent.jsonl" && holds=1
-out=$(python3 - "$KLPW_WORK/agent.jsonl" "$TF" "$KLPW_MODE" "$holds" <<'EOF'
+switch_ret='"function":"klp_update_patch_state","program":"on_update_patch_state_ret","on_return":true,"attached":true'
+switches=0
+grep -q "$switch_ret" "$KLPW_WORK/agent.jsonl" && switches=1
+out=$(python3 - "$KLPW_WORK/agent.jsonl" "$TF" "$KLPW_MODE" "$holds" "$switches" <<'EOF'
 import json, re, sys
-log, prom, mode, holds = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+log, prom, mode, holds, switches = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1", sys.argv[5] == "1"
 recs = [json.loads(l) for l in open(log) if l.startswith("{")]
 ts = [r for r in recs if r["event"] == "transition"]
 def series(name):
@@ -117,10 +123,31 @@ if mode == "ebpf":
         m = re.search(r'^klp_watch_task_checks_total\{verdict="sleeping_on_patched"\} (\d+)$', open(prom).read(), re.M)
         if not m or int(m.group(1)) < 1:
             sys.exit("checks: klp_watch_task_checks_total shows no sleeping verdict")
+    if holds and switches:
+        for t in ts:
+            c = t.get("checks")
+            if c is None:
+                continue
+            w = c.get("switches")
+            if w is None:
+                sys.exit(f"switches: a transition with verdicts but no switches: {t}")
+            if w["check"] + w["self"] != c["switched"]:
+                sys.exit(f"switches: check + self is not the switched verdicts: {t}")
+            if w["forced"] != 0:
+                sys.exit(f"switches: forced where nothing was forced: {t}")
+            if t["result"] == "completed" and sum(w.values()) < 1:
+                sys.exit(f"switches: a completed transition switched no task: {t}")
+        text = open(prom).read()
+        for route in ("check", "self", "exit", "forced"):
+            if not re.search(r'^klp_watch_task_switches_total\{route="' + route + r'"\} \d+$', text, re.M):
+                sys.exit(f"switches: klp_watch_task_switches_total has no {route} route")
+        print("switches " + "; ".join(f'{t["target"]}/{t["result"]} {t["checks"]["switches"]}' for t in ts
+                                       if t.get("checks")))
 else:
     if any("passes" in t or "checks" in t for t in ts):
         sys.exit(f"lines: passes or verdicts without eBPF: {ts}")
-print(f"{len(ts)} transition lines, hold probes {'attached' if holds else 'not attached'}")
+print(f"{len(ts)} transition lines, hold probes {'attached' if holds else 'not attached'}, "
+      f"switch probes {'attached' if switches else 'not attached'}")
 EOF
 ) || fail "$out"
 log "$out"

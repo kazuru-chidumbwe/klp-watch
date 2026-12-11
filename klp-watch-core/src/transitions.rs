@@ -432,6 +432,17 @@ impl TransitionMetrics {
             for (verdict, v) in c.rows() {
                 s.push_str(&format!("{name}{{verdict=\"{verdict}\"}} {v}\n"));
             }
+            if let Some(w) = &c.switches {
+                let name = "klp_watch_task_switches_total";
+                s.push_str(&format!(
+                    "# HELP {name} Tasks switched during live patch transitions, by how: check (the kernel's stack \
+                     check in a pass over the tasks), self (the stack check on the task itself, from the scheduler), \
+                     exit (no stack check, as the task left the kernel or went idle), forced.\n# TYPE {name} counter\n"
+                ));
+                for (route, v) in w.rows() {
+                    s.push_str(&format!("{name}{{route=\"{route}\"}} {v}\n"));
+                }
+            }
         }
         let pending = "klp_watch_transition_tasks_pending";
         s.push_str(&format!(
@@ -446,6 +457,7 @@ impl TransitionMetrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::record::Switches;
 
     fn k(function: &str, ts_ms: u64, target: Option<&str>) -> Record {
         Record::Klp {
@@ -552,6 +564,53 @@ mod tests {
             m.prometheus()
                 .contains("klp_watch_task_checks_total{verdict=\"sleeping_on_patched\"} 12\n")
         );
+    }
+
+    #[test]
+    fn switches_per_transition_and_as_a_metric() {
+        let with = |r: Record, w: [u64; 4]| {
+            let mut r = r;
+            if let Record::Klp {
+                checks: Some(c), ..
+            } = &mut r
+            {
+                c.switches = Some(Switches::from_counts(w));
+            }
+            r
+        };
+        let mut m = feed(
+            &[
+                k("klp_init_transition", 0, Some("patched")),
+                with(
+                    kc("klp_complete_transition", 5, [40, 0, 0, 0, 0]),
+                    [30, 10, 2, 0],
+                ),
+                k("klp_init_transition", 100, Some("unpatched")),
+                with(
+                    kc("klp_complete_transition", 900, [60, 4, 0, 9, 0]),
+                    [35, 25, 3, 7],
+                ),
+            ],
+            true,
+        );
+        let s = summaries(&mut m);
+        // The first transition counts from zero, the second from the first's close.
+        assert_eq!(
+            s[0].4.and_then(|c| c.switches),
+            Some(Switches::from_counts([30, 10, 2, 0]))
+        );
+        assert_eq!(
+            s[1].4.and_then(|c| c.switches),
+            Some(Switches::from_counts([5, 15, 1, 7]))
+        );
+        m.set_checks(Checks {
+            switches: Some(Switches::from_counts([35, 25, 3, 7])),
+            ..Checks::from_counts([60, 4, 0, 9, 0])
+        });
+        let t = m.prometheus();
+        assert!(t.contains("# TYPE klp_watch_task_switches_total counter\n"));
+        assert!(t.contains("klp_watch_task_switches_total{route=\"self\"} 25\n"));
+        assert!(t.contains("klp_watch_task_switches_total{route=\"forced\"} 7\n"));
     }
 
     #[test]

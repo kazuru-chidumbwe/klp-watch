@@ -188,6 +188,50 @@ pub const HOLD_PROBES: [Probe; 2] = [
     ),
 ];
 
+/// The probes that tell how each task was switched. The kernel switches a task in one of two functions. The stack
+/// check `klp_check_and_switch_task` returns 0 when it switched the task, either from a pass over all tasks
+/// (`klp_try_complete_transition`, for another task) or from the scheduler (`__klp_sched_try_switch`, Linux 6.4 and
+/// later, for the task itself); the hold probes count those returns by whether the task was the one running. And
+/// `klp_update_patch_state(struct task_struct *task)` switches a task without a stack check: the task itself when it
+/// leaves the kernel or goes idle, or, from `klp_force_transition`, every task left. These two probes read the task's
+/// `patch_state` before and after the call and count the call only when it changed, by whether the task was the one
+/// running. Counts go to the `SWITCHES` map ([`switch`]). They need the hold probes and the offset of `patch_state`
+/// from BTF.
+pub const SWITCH_PROBES: [Probe; 2] = [
+    p(
+        NO_EVENT,
+        "klp_update_patch_state",
+        "on_update_patch_state",
+        false,
+        Arg::None,
+    ),
+    p(
+        NO_EVENT,
+        "klp_update_patch_state",
+        "on_update_patch_state_ret",
+        true,
+        Arg::None,
+    ),
+];
+
+/// How a task was switched, as indexes into the `SWITCHES` map, which counts per CPU.
+pub mod switch {
+    /// The stack check, from a pass over the tasks (`klp_check_and_switch_task` on a task other than the caller).
+    pub const CHECK: u32 = 0;
+    /// The stack check on the task itself, from the scheduler (`__klp_sched_try_switch`, Linux 6.4 and later).
+    pub const SELF: u32 = 1;
+    /// No stack check: the task left the kernel or went idle (`klp_update_patch_state` on the task itself).
+    pub const EXIT: u32 = 2;
+    /// No stack check: forced (`klp_update_patch_state` on another task, from `klp_force_transition`).
+    pub const FORCED: u32 = 3;
+    /// Entries in the `SWITCHES` map.
+    pub const COUNT: u32 = 4;
+}
+
+/// Entries in the map that carries the task and its old `patch_state` from the entry of `klp_update_patch_state` to
+/// its return, keyed by the caller's thread id. Calls by one thread do not nest.
+pub const UPDATES_MAX: u32 = 1024;
+
 /// The `kind` of a probe that sends no events.
 pub const NO_EVENT: u32 = u32::MAX;
 
@@ -269,8 +313,10 @@ pub mod offset {
     pub const TASK_PID: u32 = 0;
     /// Byte offset of `replace` in `struct klp_patch`.
     pub const KLP_PATCH_REPLACE: u32 = 1;
-    /// Entries in the `OFFSETS` map. An entry left at 0 is not known (neither field is at the start).
-    pub const COUNT: u32 = 2;
+    /// Byte offset of `patch_state` in `struct task_struct` (kernels built with CONFIG_LIVEPATCH).
+    pub const TASK_PATCH_STATE: u32 = 2;
+    /// Entries in the `OFFSETS` map. An entry left at 0 is not known (no such field is at the start).
+    pub const COUNT: u32 = 3;
 }
 
 #[cfg(feature = "user")]

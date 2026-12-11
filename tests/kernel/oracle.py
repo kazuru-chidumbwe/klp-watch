@@ -524,6 +524,10 @@ EXPECTED_PROBES = sorted([("k", "klp_enable_patch"), ("r", "klp_enable_patch"), 
 # tasks without it, and klp-watch infers the reason there).
 HOLD_FUNCTION = "klp_check_and_switch_task"
 HOLD_PROBES = [("k", HOLD_FUNCTION), ("r", HOLD_FUNCTION)]
+# The switch probes (klp-watch-common SWITCH_PROBES): the entry and return of the function that switches a task
+# without a stack check. Attached only with the hold probes, so expected where the kernel has both functions.
+SWITCH_FUNCTION = "klp_update_patch_state"
+SWITCH_PROBES = [("k", SWITCH_FUNCTION), ("r", SWITCH_FUNCTION)]
 
 
 def kernel_has(function, kallsyms="/proc/kallsyms"):
@@ -533,7 +537,9 @@ def kernel_has(function, kallsyms="/proc/kallsyms"):
 
 
 def expected_probes(kallsyms="/proc/kallsyms"):
-    return sorted(EXPECTED_PROBES + (HOLD_PROBES if kernel_has(HOLD_FUNCTION, kallsyms) else []))
+    hold = kernel_has(HOLD_FUNCTION, kallsyms)
+    switch = hold and kernel_has(SWITCH_FUNCTION, kallsyms)
+    return sorted(EXPECTED_PROBES + (HOLD_PROBES if hold else []) + (SWITCH_PROBES if switch else []))
 
 
 # Kernel kprobe flags that mean the probe is registered but does not fire.

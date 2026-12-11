@@ -171,6 +171,13 @@ pub fn klp_patch_replace_offset(vmlinux: &Path) -> Result<u32, String> {
     member_offset(&data, "klp_patch", "replace")
 }
 
+/// The byte offset of `patch_state` in `struct task_struct` of the running kernel (kernels built with
+/// CONFIG_LIVEPATCH).
+pub fn task_patch_state_offset(vmlinux: &Path) -> Result<u32, String> {
+    let data = fs::read(vmlinux).map_err(|e| format!("read {}: {e}", vmlinux.display()))?;
+    member_offset(&data, "task_struct", "patch_state")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +359,9 @@ mod tests {
             // struct klp_patch exists where the kernel has live patch support; `replace` follows at least the module and objects pointers.
             if let Ok(off) = klp_patch_replace_offset(p) {
                 assert!((8..256).contains(&off), "{off}");
+                // With live patch support every task has a patch_state.
+                let ps = task_patch_state_offset(p).unwrap();
+                assert!(ps > 0 && ps < 16384, "{ps}");
             }
         }
     }

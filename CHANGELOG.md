@@ -17,6 +17,14 @@
   replaced and the functions they changed that it does not, which the replacement returned to their original code.
   With eBPF this works on any kernel with BTF: the probe on `klp_enable_patch` reads the patch's `replace` flag,
   which its `klp` record now carries (`replace`). Without eBPF it needs the sysfs `replace` attribute (Linux 6.11).
+- How each task was switched: `checks` in the `transition` record and in the records of closing steps gains
+  `switches`, with `check` (the kernel's stack check in a pass over the tasks), `self` (the stack check on the task
+  itself, from the scheduler, Linux 6.4 and later), `exit` (no stack check, as the task left the kernel or went
+  idle) and `forced`; new agent metric `klp_watch_task_switches_total{route}`. Two new probes on
+  `klp_update_patch_state` read a task's patch state before and after the call and count only real switches; the
+  hold probe splits the stack check's switches by whether the task was the one running. They need the hold probes
+  and the offset of `task_struct.patch_state` from BTF. A forcing thread that is itself still to be switched counts
+  as `exit`, not `forced`.
 
 ## 0.4.2 (2026-12-16)
 

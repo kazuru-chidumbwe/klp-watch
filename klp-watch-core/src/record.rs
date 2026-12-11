@@ -150,6 +150,55 @@ pub struct Checks {
     pub sleeping: u64,
     /// Anything else.
     pub other: u64,
+    /// How the switched tasks were switched (eBPF, where the switch probes attach); absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switches: Option<Switches>,
+}
+
+/// Tasks switched, by how (klp_watch_common::switch).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Switches {
+    /// By the stack check, in a pass over the tasks.
+    pub check: u64,
+    /// By the stack check on the task itself, from the scheduler (Linux 6.4 and later).
+    #[serde(rename = "self")]
+    pub own: u64,
+    /// Without a stack check, when the task left the kernel or went idle.
+    pub exit: u64,
+    /// Without a stack check, by force.
+    pub forced: u64,
+}
+
+impl Switches {
+    /// From the `SWITCHES` map, indexed by klp_watch_common::switch.
+    pub fn from_counts(c: [u64; klp_watch_common::switch::COUNT as usize]) -> Self {
+        Self {
+            check: c[0],
+            own: c[1],
+            exit: c[2],
+            forced: c[3],
+        }
+    }
+
+    /// The switches since `base`; None if any count went down.
+    pub fn since(&self, base: &Switches) -> Option<Switches> {
+        Some(Switches {
+            check: self.check.checked_sub(base.check)?,
+            own: self.own.checked_sub(base.own)?,
+            exit: self.exit.checked_sub(base.exit)?,
+            forced: self.forced.checked_sub(base.forced)?,
+        })
+    }
+
+    /// Each count with the label the metrics use.
+    pub fn rows(&self) -> [(&'static str, u64); 4] {
+        [
+            ("check", self.check),
+            ("self", self.own),
+            ("exit", self.exit),
+            ("forced", self.forced),
+        ]
+    }
 }
 
 impl Checks {
@@ -161,18 +210,27 @@ impl Checks {
             unreliable: c[2],
             sleeping: c[3],
             other: c[4],
+            switches: None,
         }
     }
 
     /// The verdicts since `base`, an earlier read of the same counters. None if any count went down, which the
-    /// kernel's counters never do, so the two reads are not of the same counters.
+    /// kernel's counters never do, so the two reads are not of the same counters. A base without switches is the
+    /// zero base before the first read (`Checks::default()`), since one reader gives switches on every read or on
+    /// none; a read without switches gives none.
     pub fn since(&self, base: &Checks) -> Option<Checks> {
+        let switches = match (&self.switches, &base.switches) {
+            (Some(a), Some(b)) => Some(a.since(b)?),
+            (Some(a), None) => Some(*a),
+            (None, _) => None,
+        };
         Some(Checks {
             switched: self.switched.checked_sub(base.switched)?,
             running: self.running.checked_sub(base.running)?,
             unreliable: self.unreliable.checked_sub(base.unreliable)?,
             sleeping: self.sleeping.checked_sub(base.sleeping)?,
             other: self.other.checked_sub(base.other)?,
+            switches,
         })
     }
 
@@ -349,6 +407,32 @@ mod tests {
     }
 
     #[test]
+    fn switches_since_an_earlier_read_and_their_names() {
+        let base = Switches::from_counts([3, 1, 0, 0]);
+        let now = Switches::from_counts([9, 4, 2, 5]);
+        assert_eq!(now.since(&base), Some(Switches::from_counts([6, 3, 2, 5])));
+        assert_eq!(base.since(&now), None);
+        // A read without switches gives none; a base without them is the zero base.
+        let mut a = Checks::from_counts([10, 0, 0, 0, 0]);
+        let mut b = Checks::from_counts([12, 0, 0, 0, 0]);
+        assert_eq!(b.since(&a).unwrap().switches, None);
+        a.switches = Some(base);
+        assert_eq!(b.since(&a).unwrap().switches, None);
+        b.switches = Some(now);
+        assert_eq!(b.since(&Checks::default()).unwrap().switches, Some(now));
+        assert_eq!(
+            b.since(&a).unwrap().switches,
+            Some(Switches::from_counts([6, 3, 2, 5]))
+        );
+        let v = serde_json::to_value(now).unwrap();
+        assert_eq!(v["self"], 4);
+        assert_eq!(
+            now.rows().map(|(l, _)| l),
+            ["check", "self", "exit", "forced"]
+        );
+    }
+
+    #[test]
     fn checks_since_an_earlier_read() {
         let base = Checks::from_counts([10, 1, 0, 4, 0]);
         let now = Checks::from_counts([25, 1, 2, 9, 0]);
@@ -453,6 +537,12 @@ mod tests {
                     unreliable: 0,
                     sleeping: 31,
                     other: 0,
+                    switches: Some(Switches {
+                        check: 100,
+                        own: 20,
+                        exit: 7,
+                        forced: 0,
+                    }),
                 }),
             },
             Record::Transition {

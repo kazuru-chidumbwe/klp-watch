@@ -8,11 +8,13 @@ use aya::{
     maps::{Array, HashMap, MapData, PerCpuArray, RingBuf},
     programs::KProbe,
 };
-use klp_watch_common::{DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, offset, verdict};
+use klp_watch_common::{
+    DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, offset, switch, verdict,
+};
 use klp_watch_core::{
     agent::DropCount,
     btf, clock, doctor,
-    record::{self, Checks, Record},
+    record::{self, Checks, Record, Switches},
     sysfs::{self, Snapshot},
     tasks::{self, BlockTracker, TrampolineCheck},
     transitions::TransitionMetrics,
@@ -205,23 +207,39 @@ fn drain(
     }
 }
 
-/// The `VERDICTS` map: every return of `klp_check_and_switch_task` by its value, per CPU.
-struct Verdicts(PerCpuArray<MapData, u64>);
+/// The `VERDICTS` map: every return of `klp_check_and_switch_task` by its value, per CPU; and the `SWITCHES` map,
+/// how tasks were switched, where the switch probes are attached.
+struct Verdicts(PerCpuArray<MapData, u64>, Option<PerCpuArray<MapData, u64>>);
 
-impl Verdicts {
-    /// The counts summed over the CPUs; None when any read fails.
-    fn read(&self) -> Option<Checks> {
-        let mut c = [0u64; verdict::COUNT as usize];
-        for (i, slot) in c.iter_mut().enumerate() {
-            match self.0.get(&(i as u32), 0) {
-                Ok(v) => *slot = v.iter().sum(),
-                Err(e) => {
-                    warn!("read VERDICTS failed: {e}");
-                    return None;
-                }
+/// Each entry of a per-CPU counter map summed over the CPUs; None when any read fails.
+fn sum_counts<const N: usize>(map: &PerCpuArray<MapData, u64>, name: &str) -> Option<[u64; N]> {
+    let mut c = [0u64; N];
+    for (i, slot) in c.iter_mut().enumerate() {
+        match map.get(&(i as u32), 0) {
+            Ok(v) => *slot = v.iter().sum(),
+            Err(e) => {
+                warn!("read {name} failed: {e}");
+                return None;
             }
         }
-        Some(Checks::from_counts(c))
+    }
+    Some(c)
+}
+
+impl Verdicts {
+    /// The counts summed over the CPUs; None when any read of `VERDICTS` fails. A failed read of `SWITCHES` leaves
+    /// the switches out.
+    fn read(&self) -> Option<Checks> {
+        let c = sum_counts::<{ verdict::COUNT as usize }>(&self.0, "VERDICTS")?;
+        let switches = self
+            .1
+            .as_ref()
+            .and_then(|m| sum_counts::<{ switch::COUNT as usize }>(m, "SWITCHES"))
+            .map(Switches::from_counts);
+        Some(Checks {
+            switches,
+            ..Checks::from_counts(c)
+        })
     }
 }
 
@@ -300,7 +318,7 @@ fn attach_hold_probes(
         Ok(o) => o,
         Err(e) => {
             warn!("no task_struct.pid offset in {VMLINUX_BTF}: {e}");
-            for probe in HOLD_PROBES.iter() {
+            for probe in HOLD_PROBES.iter().chain(SWITCH_PROBES.iter()) {
                 out(&probe_record(
                     probe,
                     Some(format!(
@@ -321,8 +339,15 @@ fn attach_hold_probes(
         all &= attach(ebpf, probe, out)?;
     }
     if !all {
+        for probe in SWITCH_PROBES.iter() {
+            out(&probe_record(
+                probe,
+                Some("not attached: the hold probes are not attached".to_string()),
+            ));
+        }
         return Ok(None);
     }
+    let switches = attach_switch_probes(ebpf, out)?;
     let holds = ebpf
         .take_map("HOLDS")
         .ok_or_else(|| anyhow!("no HOLDS map"))?;
@@ -331,8 +356,48 @@ fn attach_hold_probes(
         .ok_or_else(|| anyhow!("no VERDICTS map"))?;
     Ok(Some((
         HashMap::try_from(holds)?,
-        Verdicts(PerCpuArray::try_from(verdicts)?),
+        Verdicts(PerCpuArray::try_from(verdicts)?, switches),
     )))
+}
+
+/// The switch probes tell how each task was switched (klp_watch_common::SWITCH_PROBES). They need the offset of
+/// `patch_state` in `struct task_struct`, read from the kernel's BTF. Without it, or when either probe does not attach,
+/// the verdict counts carry no switches.
+fn attach_switch_probes(
+    ebpf: &mut Ebpf,
+    out: &mut dyn FnMut(&Record),
+) -> anyhow::Result<Option<PerCpuArray<MapData, u64>>> {
+    let off = match btf::task_patch_state_offset(Path::new(VMLINUX_BTF)) {
+        Ok(o) => o,
+        Err(e) => {
+            warn!("no task_struct.patch_state offset in {VMLINUX_BTF}: {e}");
+            for probe in SWITCH_PROBES.iter() {
+                out(&probe_record(
+                    probe,
+                    Some(format!(
+                        "not attached: no task_struct.patch_state offset in kernel BTF: {e}"
+                    )),
+                ));
+            }
+            return Ok(None);
+        }
+    };
+    let mut offsets = Array::<_, u32>::try_from(
+        ebpf.map_mut("OFFSETS")
+            .ok_or_else(|| anyhow!("no OFFSETS map"))?,
+    )?;
+    offsets.set(offset::TASK_PATCH_STATE, off, 0)?;
+    let mut all = true;
+    for probe in SWITCH_PROBES.iter() {
+        all &= attach(ebpf, probe, out)?;
+    }
+    if !all {
+        return Ok(None);
+    }
+    let map = ebpf
+        .take_map("SWITCHES")
+        .ok_or_else(|| anyhow!("no SWITCHES map"))?;
+    Ok(Some(PerCpuArray::try_from(map)?))
 }
 
 /// Load the eBPF object, programs not yet loaded into the kernel.

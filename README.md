@@ -44,8 +44,9 @@ is not allowed) polls sysfs and `/proc` instead. What each setup sees:
 | When each transition step happened | no | to the poll interval | yes, from the kernel's clock |
 
 eBPF adds the events that leave no trace in sysfs, and exact timing without polling. The programs only read
-arguments and return values of eleven probes on nine live patch functions, and in the two on
-`klp_check_and_switch_task` a task's thread id and the name of the function it sleeps in; they never change kernel
+arguments and return values of thirteen probes on ten live patch functions, in the two on
+`klp_check_and_switch_task` a task's thread id and the name of the function it sleeps in, and in the two on
+`klp_update_patch_state` a task's patch state; they never change kernel
 state, and the kernel verifies them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
 the first three rows still works there. `klp-watch doctor` says which applies on a host.
 
@@ -190,7 +191,10 @@ ended, `klp_watch_transition_duration_seconds` (`completed`, `forced`, `reversed
 `ended` without it, which sees only transitions that outlast a poll; its 15 s bucket marks the kernel's first fake
 signal), the number of tasks a running transition still waits for, `klp_watch_transition_tasks_pending`, and with
 eBPF the passes the kernel made in each transition, `klp_watch_transition_passes`, and its checks of tasks by
-verdict, `klp_watch_task_checks_total{verdict}`. Every alert code the agent can raise is exported at 0 from
+verdict, `klp_watch_task_checks_total{verdict}`, and how it switched them, `klp_watch_task_switches_total{route}`
+(`check`, by the stack check in a pass over the tasks; `self`, by the stack check on the task itself from the
+scheduler, Linux 6.4 and later; `exit`, without a stack check as the task left the kernel or went idle; `forced`).
+Every alert code the agent can raise is exported at 0 from
 its start, so the first alert of a kind shows in `increase()` and on the dashboard. `--json-log` appends the plain JSON lines to a file for
 Wazuh, Filebeat and similar tools. Before each line the agent checks that the path still names the file it has open
 and opens it again when it does not, so the file can be rotated by renaming it, with no signal and no
@@ -292,7 +296,7 @@ released:
 | `start` | first line | `version`, `kernel`, `wall_ns` |
 | `probe` | once per probe | `function`, `program`, `on_return`, `attached`, `error` if it failed |
 | `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch`, `replace` for its entry (the patch is cumulative; absent when it could not be read), `checks` for a step that closes a transition (the kernel's verdicts on tasks since klp-watch attached) |
-| `transition` | a transition ended (right after the step that ended it) | `target`, `result`, `duration_ns`; with eBPF `passes` and `checks` (`switched`, `running`, `unreliable`, `sleeping`, `other`) during it |
+| `transition` | a transition ended (right after the step that ended it) | `target`, `result`, `duration_ns`; with eBPF `passes` and `checks` (`switched`, `running`, `unreliable`, `sleeping`, `other`) during it, and in `checks` how the tasks were switched, `switches` (`check`, `self`, `exit`, `forced`), where the switch probes attach |
 | `replaced` | agent only: patches left sysfs while a newer cumulative patch was present (with eBPF on any kernel with BTF; without it from Linux 6.11, which shows `replace` in sysfs) | `patch`, `replaced`, `returned` (`<object>/<function>,<sympos>` returned to original code) |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
 | `blocked` | the tasks holding up a transition changed, or the kernel's reason arrived for one | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |

@@ -19,10 +19,14 @@ bpf_stats_on
 watch_start
 read -r runs progs < <(prog_runs "$WATCH_PID")
 ring=$(ringbuf_bytes "$WATCH_PID")
-# Nine event programs, and the two hold programs where the kernel has klp_check_and_switch_task. The hold programs
-# run only inside a transition, which klpw_fail never starts, so every run counted here is an event program's.
+# Nine event programs, the two hold programs where the kernel has klp_check_and_switch_task, and with them the two
+# switch programs where it also has klp_update_patch_state. The hold and switch programs run only inside a
+# transition, which klpw_fail never starts, so every run counted here is an event program's.
 want_progs=9
-grep -qw klp_check_and_switch_task /proc/kallsyms && want_progs=11
+if grep -qw klp_check_and_switch_task /proc/kallsyms; then
+	want_progs=11
+	grep -qw klp_update_patch_state /proc/kallsyms && want_progs=13
+fi
 assert premise-programs [ "$progs" = "$want_progs" ]
 assert premise-idle [ "$runs" = 0 ]
 [ -n "$ring" ] || fail "premise-ring: no ring buffer map among klp-watch's file descriptors"
