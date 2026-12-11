@@ -22,22 +22,40 @@
 //!
 //! The probes read scalar arguments only, so the patch's name is not known at `klp_init_transition`; the metrics are
 //! labelled by target and result, not by patch.
+//!
+//! With eBPF each transition also counts its passes, the calls of `klp_try_complete_transition` while it is open: the
+//! kernel makes one when the transition starts and, while a task still holds it, retries about once a second. The
+//! verdicts the kernel gave on tasks during it come from the cumulative counts the closing step carries
+//! (`record::Checks`): the counts at its close less those at the close before. No verdict falls between two
+//! transitions, because the kernel checks tasks only while one runs. The counts are read when the closing step is read
+//! from the ring buffer, a moment after the kernel took it, so after a reversal the first verdicts of the reversed
+//! transition can fall to the one it turned round. Where the closing step of a transition was lost, its verdicts and
+//! those of the next transition are not known.
+//!
+//! Every transition that ends is also kept as a `transition` record (`take_closed`), which the agent prints.
 
 use std::collections::BTreeMap;
 
-use crate::record::Record;
+use crate::record::{Checks, Record};
 
 /// Upper bounds of the duration buckets, in seconds: from a transition that completes at once (about 1 ms on Linux
-/// 7.0) to one held for an hour.
-pub const BUCKETS: [f64; 10] = [
-    0.001, 0.01, 0.1, 1.0, 10.0, 60.0, 300.0, 600.0, 1800.0, 3600.0,
+/// 7.0) to one held for an hour. 15 s is the interval of the kernel's fake signal to tasks that still hold a
+/// transition, so the 15 s bucket counts the transitions that ended before the first signal could be sent.
+pub const BUCKETS: [f64; 11] = [
+    0.001, 0.01, 0.1, 1.0, 10.0, 15.0, 60.0, 300.0, 600.0, 1800.0, 3600.0,
 ];
+
+/// Upper bounds of the pass buckets: one pass for a transition that completes at once, about one more for each
+/// second a task holds it.
+pub const PASS_BUCKETS: [u64; 11] = [1, 2, 5, 10, 15, 30, 60, 300, 600, 1800, 3600];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Open {
     target: String,
     start_ns: u64,
     forced: bool,
+    /// Calls of `klp_try_complete_transition` so far (eBPF only).
+    passes: u64,
     /// The patch whose sysfs `transition` opened it (sysfs only).
     patch: Option<String>,
     /// Whether the patch's `enabled` has matched the target during this transition (sysfs only).
@@ -52,9 +70,26 @@ struct Hist {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+struct PassHist {
+    buckets: [u64; PASS_BUCKETS.len()],
+    count: u64,
+    sum: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct TransitionMetrics {
     open: Option<Open>,
     done: BTreeMap<(String, String), Hist>,
+    /// eBPF only: passes per transition, by target and result.
+    passes: BTreeMap<(String, String), PassHist>,
+    /// eBPF only: the cumulative verdict counts at the last close, from which the next transition's are counted.
+    checks_base: Checks,
+    /// eBPF only: the counts at the last close were not known, so the next transition's are not either.
+    checks_base_lost: bool,
+    /// eBPF only: the latest cumulative verdict counts, from a closing step or `set_checks`.
+    checks_total: Option<Checks>,
+    /// Transitions that ended and have not yet been taken (`take_closed`).
+    closed: Vec<Record>,
     /// Tasks not yet in the target state of the running transition, from the last scan; None when none runs.
     pub tasks_pending: Option<u64>,
     /// Sysfs only: each present patch's last `enabled`, and whether it was in transition then.
@@ -81,12 +116,34 @@ fn reverse(target: &str) -> String {
 }
 
 impl TransitionMetrics {
-    fn close(&mut self, o: Open, end_ns: u64, result: &str) {
-        if o.patch.is_none() {
+    /// Close `o` at `end_ns` (on the clock it was opened on; `end_wall` is the same moment as wall time). `checks` is
+    /// the cumulative verdict count read with the closing step (eBPF), None where it was not read or is not known.
+    fn close(&mut self, o: Open, end_ns: u64, end_wall: u64, result: &str, checks: Option<Checks>) {
+        let ebpf = o.patch.is_none();
+        let (passes, during) = if ebpf {
             self.last_end_ns = Some(end_ns);
-        }
-        let secs = end_ns.saturating_sub(o.start_ns) as f64 / 1e9;
-        let h = self.done.entry((o.target, result.to_string())).or_default();
+            let during = match checks {
+                Some(c) => {
+                    let d = (!self.checks_base_lost)
+                        .then(|| c.since(&self.checks_base))
+                        .flatten();
+                    self.checks_base = c;
+                    self.checks_base_lost = false;
+                    d
+                }
+                None => {
+                    self.checks_base_lost = true;
+                    None
+                }
+            };
+            (Some(o.passes), during)
+        } else {
+            (None, None)
+        };
+        let duration_ns = end_ns.saturating_sub(o.start_ns);
+        let secs = duration_ns as f64 / 1e9;
+        let key = (o.target.clone(), result.to_string());
+        let h = self.done.entry(key.clone()).or_default();
         for (i, le) in BUCKETS.iter().enumerate() {
             if secs <= *le {
                 h.buckets[i] += 1;
@@ -94,28 +151,72 @@ impl TransitionMetrics {
         }
         h.count += 1;
         h.sum += secs;
+        if let Some(n) = passes {
+            let p = self.passes.entry(key).or_default();
+            for (i, le) in PASS_BUCKETS.iter().enumerate() {
+                if n <= *le {
+                    p.buckets[i] += 1;
+                }
+            }
+            p.count += 1;
+            p.sum += n;
+        }
+        self.closed.push(Record::Transition {
+            wall_ns: end_wall,
+            target: o.target,
+            result: result.to_string(),
+            duration_ns,
+            passes,
+            checks: during,
+        });
     }
 
     /// Open a transition; one still open is closed first with `superseded` (`lost` with eBPF, where its closing
-    /// event went missing; `ended` from sysfs, where none is expected).
+    /// event went missing, so its verdicts are not known; `ended` from sysfs, where none is expected).
     fn open(
         &mut self,
         target: String,
         start_ns: u64,
+        start_wall: u64,
         patch: Option<String>,
         agreed: bool,
         superseded: &str,
     ) {
         if let Some(o) = self.open.take() {
-            self.close(o, start_ns, superseded);
+            self.close(o, start_ns, start_wall, superseded, None);
         }
         self.open = Some(Open {
             target,
             start_ns,
             forced: false,
+            passes: 0,
             patch,
             agreed,
         });
+    }
+
+    /// A closing step with no transition open: the next transition's verdicts count from its counts.
+    fn rebase(&mut self, checks: Option<Checks>) {
+        match checks {
+            Some(c) => {
+                self.checks_base = c;
+                self.checks_base_lost = false;
+            }
+            None => self.checks_base_lost = true,
+        }
+    }
+
+    /// The transitions that ended since the last call, as `transition` records, oldest first.
+    pub fn take_closed(&mut self) -> Vec<Record> {
+        std::mem::take(&mut self.closed)
+    }
+
+    /// The cumulative verdict counts read from the kernel now (eBPF with the hold probes). A read lower than the last
+    /// one is not of the same counters and is ignored.
+    pub fn set_checks(&mut self, c: Checks) {
+        if self.checks_total.is_none_or(|t| c.since(&t).is_some()) {
+            self.checks_total = Some(c);
+        }
     }
 
     /// Whether a sysfs record at `wall_ns` belongs to the agent's first round after its start record.
@@ -161,48 +262,65 @@ impl TransitionMetrics {
             Record::Klp {
                 function,
                 ts_ns,
+                wall_ns,
                 target,
                 ret,
+                checks,
                 ..
-            } if ebpf && ret.is_none() => match function.as_str() {
-                "klp_init_transition" => self.open(
-                    target.clone().unwrap_or_else(|| "unknown".into()),
-                    *ts_ns,
-                    None,
-                    true,
-                    "lost",
-                ),
-                "klp_force_transition" => {
-                    if let Some(o) = self.open.as_mut() {
-                        o.forced = true;
-                    }
+            } if ebpf && ret.is_none() => {
+                if let Some(c) = checks {
+                    self.set_checks(*c);
                 }
-                "klp_reverse_transition" => {
-                    if let Some(o) = self.open.take() {
-                        let next = reverse(&o.target);
-                        self.close(o, *ts_ns, "reversed");
-                        self.open = Some(Open {
-                            target: next,
-                            start_ns: *ts_ns,
-                            forced: false,
-                            patch: None,
-                            agreed: true,
-                        });
+                match function.as_str() {
+                    "klp_init_transition" => self.open(
+                        target.clone().unwrap_or_else(|| "unknown".into()),
+                        *ts_ns,
+                        *wall_ns,
+                        None,
+                        true,
+                        "lost",
+                    ),
+                    "klp_try_complete_transition" => {
+                        if let Some(o) = self.open.as_mut() {
+                            o.passes += 1;
+                        }
                     }
-                }
-                "klp_cancel_transition" => {
-                    if let Some(o) = self.open.take() {
-                        self.close(o, *ts_ns, "cancelled");
+                    "klp_force_transition" => {
+                        if let Some(o) = self.open.as_mut() {
+                            o.forced = true;
+                        }
                     }
+                    "klp_reverse_transition" => match self.open.take() {
+                        Some(o) => {
+                            let next = reverse(&o.target);
+                            self.close(o, *ts_ns, *wall_ns, "reversed", *checks);
+                            self.open = Some(Open {
+                                target: next,
+                                start_ns: *ts_ns,
+                                forced: false,
+                                passes: 0,
+                                patch: None,
+                                agreed: true,
+                            });
+                        }
+                        None => self.rebase(*checks),
+                    },
+                    "klp_cancel_transition" => match self.open.take() {
+                        Some(o) => self.close(o, *ts_ns, *wall_ns, "cancelled", *checks),
+                        None => self.rebase(*checks),
+                    },
+                    "klp_complete_transition" => match self.open.take() {
+                        Some(o) => {
+                            let result = if o.forced { "forced" } else { "completed" };
+                            self.close(o, *ts_ns, *wall_ns, result, *checks);
+                        }
+                        // The end of a transition the agent did not see open (it started in the middle of it), or the
+                        // complete that follows a cancel: the next transition's verdicts count from here.
+                        None => self.rebase(*checks),
+                    },
+                    _ => {}
                 }
-                "klp_complete_transition" => {
-                    if let Some(o) = self.open.take() {
-                        let result = if o.forced { "forced" } else { "completed" };
-                        self.close(o, *ts_ns, result);
-                    }
-                }
-                _ => {}
-            },
+            }
             Record::Sysfs {
                 wall_ns,
                 patch,
@@ -233,6 +351,7 @@ impl TransitionMetrics {
                     self.open(
                         target.into(),
                         *wall_ns,
+                        *wall_ns,
                         Some(patch.clone()),
                         agreed,
                         "ended",
@@ -244,9 +363,10 @@ impl TransitionMetrics {
                     } else if o.agreed {
                         // A reversal, or a completed transition and a new one between two polls.
                         let o = self.open.take().expect("mine implies open");
-                        self.close(o, *wall_ns, "ended");
+                        self.close(o, *wall_ns, *wall_ns, "ended", None);
                         self.open(
                             target_of(on).into(),
+                            *wall_ns,
                             *wall_ns,
                             Some(patch.clone()),
                             true,
@@ -255,7 +375,7 @@ impl TransitionMetrics {
                     }
                 } else if mine {
                     let o = self.open.take().expect("mine implies open");
-                    self.close(o, *wall_ns, "ended");
+                    self.close(o, *wall_ns, *wall_ns, "ended", None);
                 }
             }
             Record::Start { .. } => {
@@ -285,6 +405,34 @@ impl TransitionMetrics {
             s.push_str(&format!("{name}_sum{{{l}}} {}\n", h.sum));
             s.push_str(&format!("{name}_count{{{l}}} {}\n", h.count));
         }
+        let name = "klp_watch_transition_passes";
+        s.push_str(&format!(
+            "# HELP {name} Passes the kernel made over the tasks (calls of klp_try_complete_transition) in each live \
+             patch transition, by target and how it ended; eBPF only.\n# TYPE {name} histogram\n"
+        ));
+        for ((target, result), h) in &self.passes {
+            let l = format!("target=\"{target}\",result=\"{result}\"");
+            for (i, le) in PASS_BUCKETS.iter().enumerate() {
+                s.push_str(&format!(
+                    "{name}_bucket{{{l},le=\"{le}\"}} {}\n",
+                    h.buckets[i]
+                ));
+            }
+            s.push_str(&format!("{name}_bucket{{{l},le=\"+Inf\"}} {}\n", h.count));
+            s.push_str(&format!("{name}_sum{{{l}}} {}\n", h.sum));
+            s.push_str(&format!("{name}_count{{{l}}} {}\n", h.count));
+        }
+        if let Some(c) = &self.checks_total {
+            let name = "klp_watch_task_checks_total";
+            s.push_str(&format!(
+                "# HELP {name} The kernel's checks of a task during live patch transitions \
+                 (klp_check_and_switch_task), by verdict: switched, running on another CPU, unreliable stack, \
+                 sleeping on a function the transition changes, other.\n# TYPE {name} counter\n"
+            ));
+            for (verdict, v) in c.rows() {
+                s.push_str(&format!("{name}{{verdict=\"{verdict}\"}} {v}\n"));
+            }
+        }
         let pending = "klp_watch_transition_tasks_pending";
         s.push_str(&format!(
             "# HELP {pending} Tasks the running transition still waits for (0 when none runs).\n\
@@ -309,7 +457,199 @@ mod tests {
             comm: "x".into(),
             target: target.map(String::from),
             ret: None,
+            checks: None,
         }
+    }
+
+    /// A kernel step that carries cumulative verdict counts [switched, running, unreliable, sleeping, other].
+    fn kc(function: &str, ts_ms: u64, counts: [u64; 5]) -> Record {
+        let mut r = k(function, ts_ms, None);
+        if let Record::Klp {
+            checks, wall_ns, ..
+        } = &mut r
+        {
+            *checks = Some(Checks::from_counts(counts));
+            *wall_ns = ts_ms * 1_000_000 + 7;
+        }
+        r
+    }
+
+    /// A `transition` record's target, result, duration, passes and verdicts.
+    type Summary = (String, String, u64, Option<u64>, Option<Checks>);
+
+    fn summaries(m: &mut TransitionMetrics) -> Vec<Summary> {
+        m.take_closed()
+            .into_iter()
+            .map(|r| match r {
+                Record::Transition {
+                    target,
+                    result,
+                    duration_ns,
+                    passes,
+                    checks,
+                    ..
+                } => (target, result, duration_ns, passes, checks),
+                other => panic!("not a transition record: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn passes_count_the_kernels_tries_while_open() {
+        let mut m = feed(
+            &[
+                // A try before any transition opens belongs to none.
+                k("klp_try_complete_transition", 0, None),
+                k("klp_init_transition", 10, Some("patched")),
+                k("klp_start_transition", 10, None),
+                k("klp_try_complete_transition", 11, None),
+                k("klp_try_complete_transition", 1011, None),
+                k("klp_try_complete_transition", 2011, None),
+                k("klp_complete_transition", 2012, None),
+                k("klp_init_transition", 3000, Some("unpatched")),
+                k("klp_try_complete_transition", 3001, None),
+                k("klp_complete_transition", 3002, None),
+            ],
+            true,
+        );
+        let s = summaries(&mut m);
+        assert_eq!(s.len(), 2);
+        assert_eq!(s[0].3, Some(3));
+        assert_eq!(s[0].2, 2_002_000_000);
+        assert_eq!(s[1].3, Some(1));
+        let p = &m.passes[&("patched".into(), "completed".into())];
+        // 3 passes: not in the le=2 bucket, in le=5.
+        assert_eq!((p.buckets[1], p.buckets[2], p.count, p.sum), (0, 1, 1, 3));
+        assert!(m.take_closed().is_empty());
+    }
+
+    #[test]
+    fn verdicts_of_each_transition_are_the_counts_since_the_last_close() {
+        let mut m = feed(
+            &[
+                k("klp_init_transition", 0, Some("patched")),
+                kc("klp_complete_transition", 5, [40, 0, 0, 0, 0]),
+                k("klp_init_transition", 100, Some("patched")),
+                // Held: the reversal closes the first part, the complete the reversed one.
+                kc("klp_reverse_transition", 900, [70, 3, 0, 12, 0]),
+                kc("klp_complete_transition", 950, [95, 3, 0, 12, 0]),
+            ],
+            true,
+        );
+        let s = summaries(&mut m);
+        assert_eq!(s[0].4, Some(Checks::from_counts([40, 0, 0, 0, 0])));
+        assert_eq!(
+            (s[1].1.as_str(), s[1].4),
+            ("reversed", Some(Checks::from_counts([30, 3, 0, 12, 0])))
+        );
+        assert_eq!(
+            (s[2].0.as_str(), s[2].4),
+            ("unpatched", Some(Checks::from_counts([25, 0, 0, 0, 0])))
+        );
+        // The metric shows the latest cumulative counts.
+        assert!(
+            m.prometheus()
+                .contains("klp_watch_task_checks_total{verdict=\"sleeping_on_patched\"} 12\n")
+        );
+    }
+
+    #[test]
+    fn verdicts_are_unknown_after_a_lost_close_or_a_failed_read() {
+        let mut m = feed(
+            &[
+                k("klp_init_transition", 0, Some("patched")),
+                // Its complete was lost: the next init closes it as lost, with unknown verdicts.
+                k("klp_init_transition", 100, Some("patched")),
+                kc("klp_complete_transition", 200, [50, 0, 0, 0, 0]),
+                // Known again from that close on.
+                k("klp_init_transition", 300, Some("patched")),
+                kc("klp_complete_transition", 310, [60, 0, 0, 0, 0]),
+                // A close whose counts were not read makes this one and the next unknown.
+                k("klp_init_transition", 400, Some("patched")),
+                k("klp_complete_transition", 410, None),
+                k("klp_init_transition", 500, Some("patched")),
+                kc("klp_complete_transition", 510, [80, 0, 0, 0, 0]),
+            ],
+            true,
+        );
+        let checks: Vec<Option<Checks>> = summaries(&mut m).into_iter().map(|s| s.4).collect();
+        assert_eq!(
+            checks,
+            vec![
+                None,
+                None,
+                Some(Checks::from_counts([10, 0, 0, 0, 0])),
+                None,
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn a_close_with_nothing_open_moves_the_base() {
+        // The agent started in the middle of a transition: its complete is not a summary, but the next
+        // transition's verdicts count from it.
+        let mut m = feed(
+            &[
+                kc("klp_complete_transition", 5, [500, 9, 0, 70, 0]),
+                k("klp_init_transition", 100, Some("patched")),
+                kc("klp_complete_transition", 101, [520, 9, 0, 70, 0]),
+            ],
+            true,
+        );
+        let s = summaries(&mut m);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].4, Some(Checks::from_counts([20, 0, 0, 0, 0])));
+    }
+
+    #[test]
+    fn a_lower_read_of_the_counters_is_ignored() {
+        let mut m = TransitionMetrics::default();
+        m.set_checks(Checks::from_counts([10, 1, 0, 2, 0]));
+        m.set_checks(Checks::from_counts([9, 1, 0, 2, 0]));
+        assert_eq!(m.checks_total, Some(Checks::from_counts([10, 1, 0, 2, 0])));
+        m.set_checks(Checks::from_counts([12, 1, 0, 2, 0]));
+        assert_eq!(m.checks_total, Some(Checks::from_counts([12, 1, 0, 2, 0])));
+    }
+
+    #[test]
+    fn sysfs_transitions_have_no_passes_or_verdicts() {
+        let mut m = feed(
+            &[s("p", 0, "0", "1", true), s("p", 700, "1", "0", true)],
+            false,
+        );
+        let s = summaries(&mut m);
+        assert_eq!(
+            s,
+            vec![("patched".into(), "ended".into(), 700_000_000, None, None)]
+        );
+        assert!(m.passes.is_empty());
+        let t = m.prometheus();
+        assert!(t.contains("# TYPE klp_watch_transition_passes histogram\n"));
+        assert!(!t.contains("klp_watch_transition_passes_count"));
+        assert!(!t.contains("klp_watch_task_checks_total"));
+    }
+
+    #[test]
+    fn the_15_second_bucket_splits_transitions_at_the_first_fake_signal() {
+        let m = feed(
+            &[
+                k("klp_init_transition", 0, Some("patched")),
+                k("klp_complete_transition", 14_000, None),
+                k("klp_init_transition", 20_000, Some("patched")),
+                k("klp_complete_transition", 36_000, None),
+            ],
+            true,
+        );
+        let h = &m.done[&("patched".into(), "completed".into())];
+        assert_eq!(BUCKETS[5], 15.0);
+        // 14 s is in the 15 s bucket, 16 s is not; both are in the 60 s bucket.
+        assert_eq!((h.buckets[4], h.buckets[5], h.buckets[6]), (0, 1, 2));
+        assert!(
+            m.prometheus().contains(
+                "klp_watch_transition_duration_seconds_bucket{target=\"patched\",result=\"completed\",le=\"15\"} 1\n"
+            )
+        );
     }
 
     fn s(patch: &str, ms: u64, enabled: &str, transition: &str, present: bool) -> Record {

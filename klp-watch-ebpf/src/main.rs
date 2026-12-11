@@ -11,7 +11,8 @@ use aya_ebpf::{
     programs::{ProbeContext, RetProbeContext},
 };
 use klp_watch_common::{
-    DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry, kind, offset,
+    DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry, kind, offset, verdict,
+    verdict_index,
 };
 
 #[map]
@@ -114,6 +115,10 @@ static OFFSETS: Array<u32> = Array::with_max_entries(offset::COUNT, 0);
 #[map]
 static PENDING: PerCpuArray<[u64; 2]> = PerCpuArray::with_max_entries(1, 0);
 
+/// Every return of `klp_check_and_switch_task` by its value, per CPU (klp_watch_common::verdict).
+#[map]
+static VERDICTS: PerCpuArray<u64> = PerCpuArray::with_max_entries(verdict::COUNT, 0);
+
 #[kprobe]
 pub fn on_check_and_switch_task(ctx: ProbeContext) -> u32 {
     // int klp_check_and_switch_task(struct task_struct *task, void *arg)
@@ -129,6 +134,10 @@ pub fn on_check_and_switch_task(ctx: ProbeContext) -> u32 {
 #[kretprobe]
 pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
     let ret = ctx.ret::<u64>() as i32;
+    if let Some(count) = VERDICTS.get_ptr_mut(verdict_index(ret)) {
+        // SAFETY: a per-CPU slot is only written by programs running on this CPU, and the calls do not nest (PENDING).
+        unsafe { *count += 1 };
+    }
     let Some(slot) = PENDING.get_ptr_mut(0) else {
         return 0;
     };

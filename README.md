@@ -187,8 +187,10 @@ sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom
 `klp_watch_transitions_forced_total`, `klp_watch_alerts_total{code,severity}`, `klp_watch_ring_drops_total`,
 `klp_watch_ring_drops_read_errors_total` and others), a histogram of transition durations by target and how each
 ended, `klp_watch_transition_duration_seconds` (`completed`, `forced`, `reversed`, `cancelled` or `lost` with eBPF;
-`ended` without it, which sees only transitions that outlast a poll), and the number of tasks a running transition
-still waits for, `klp_watch_transition_tasks_pending`. Every alert code the agent can raise is exported at 0 from
+`ended` without it, which sees only transitions that outlast a poll; its 15 s bucket marks the kernel's first fake
+signal), the number of tasks a running transition still waits for, `klp_watch_transition_tasks_pending`, and with
+eBPF the passes the kernel made in each transition, `klp_watch_transition_passes`, and its checks of tasks by
+verdict, `klp_watch_task_checks_total{verdict}`. Every alert code the agent can raise is exported at 0 from
 its start, so the first alert of a kind shows in `increase()` and on the dashboard. `--json-log` appends the plain JSON lines to a file for
 Wazuh, Filebeat and similar tools. Before each line the agent checks that the path still names the file it has open
 and opens it again when it does not, so the file can be rotated by renaming it, with no signal and no
@@ -289,7 +291,9 @@ released:
 | --- | --- | --- |
 | `start` | first line | `version`, `kernel`, `wall_ns` |
 | `probe` | once per probe | `function`, `program`, `on_return`, `attached`, `error` if it failed |
-| `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch` |
+| `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch`, `checks` for a step that closes a transition (the kernel's verdicts on tasks since klp-watch attached) |
+| `transition` | a transition ended (right after the step that ended it) | `target`, `result`, `duration_ns`; with eBPF `passes` and `checks` (`switched`, `running`, `unreliable`, `sleeping`, `other`) during it |
+| `replaced` | agent only, Linux 6.11 and later: patches left sysfs while a newer cumulative patch was present | `patch`, `replaced`, `returned` (`<object>/<function>,<sympos>` returned to original code) |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
 | `blocked` | the tasks holding up a transition changed, or the kernel's reason arrived for one | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |
 | `trampoline` | a patch changed state while tasks slept under a BPF trampoline (stacks are read at the change; where `/proc/kallsyms` lists BPF symbols, only when it lists a trampoline) | `patches`, `effect` (`stall` or `hidden-caller`, when known for this kernel), `tasks` (`pid`, `tid`, `comm`, `traced`, `stack`) |

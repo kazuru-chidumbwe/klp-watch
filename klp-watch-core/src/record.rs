@@ -40,6 +40,38 @@ pub enum Record {
         /// Return probes only: the function's return value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ret: Option<i64>,
+        /// Steps that close a transition only (`takes_checks`): every verdict of `klp_check_and_switch_task`
+        /// since klp-watch attached, read when the step was read from the ring buffer. Absent without the hold
+        /// probes or when the read failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checks: Option<Checks>,
+    },
+    /// A transition ended (`transitions::TransitionMetrics`): its target, how it ended and how long it ran. With eBPF
+    /// also how many passes the kernel made over the tasks and the verdicts on them during it.
+    Transition {
+        /// When it ended.
+        wall_ns: u64,
+        target: String,
+        /// completed, forced, reversed, cancelled or lost; ended without eBPF.
+        result: String,
+        duration_ns: u64,
+        /// Calls of `klp_try_complete_transition` (eBPF only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passes: Option<u64>,
+        /// Verdicts of `klp_check_and_switch_task` during it (eBPF with the hold probes only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checks: Option<Checks>,
+    },
+    /// Patches that left sysfs while a cumulative patch was present, and the functions they changed that the
+    /// cumulative patch does not, which the replacement returned to their original code (`status::replaced`).
+    Replaced {
+        wall_ns: u64,
+        /// The cumulative patch.
+        patch: String,
+        /// The patches it replaced.
+        replaced: Vec<String>,
+        /// `<object>/<function>,<sympos>` for each function returned to its original code.
+        returned: Vec<String>,
     },
     /// A patch under /sys/kernel/livepatch appeared, changed or disappeared.
     Sysfs {
@@ -101,6 +133,68 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Calls of `klp_check_and_switch_task` by what they returned (klp_watch_common::verdict).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checks {
+    /// 0: switched.
+    pub switched: u64,
+    /// -EBUSY: running on another CPU.
+    pub running: u64,
+    /// -EINVAL: unreliable stack.
+    pub unreliable: u64,
+    /// -EADDRINUSE: a function the transition changes on the stack.
+    pub sleeping: u64,
+    /// Anything else.
+    pub other: u64,
+}
+
+impl Checks {
+    /// From the `VERDICTS` map, indexed by klp_watch_common::verdict.
+    pub fn from_counts(c: [u64; klp_watch_common::verdict::COUNT as usize]) -> Self {
+        Self {
+            switched: c[0],
+            running: c[1],
+            unreliable: c[2],
+            sleeping: c[3],
+            other: c[4],
+        }
+    }
+
+    /// The verdicts since `base`, an earlier read of the same counters. None if any count went down, which the
+    /// kernel's counters never do, so the two reads are not of the same counters.
+    pub fn since(&self, base: &Checks) -> Option<Checks> {
+        Some(Checks {
+            switched: self.switched.checked_sub(base.switched)?,
+            running: self.running.checked_sub(base.running)?,
+            unreliable: self.unreliable.checked_sub(base.unreliable)?,
+            sleeping: self.sleeping.checked_sub(base.sleeping)?,
+            other: self.other.checked_sub(base.other)?,
+        })
+    }
+
+    /// Each count with the label the metrics use.
+    pub fn rows(&self) -> [(&'static str, u64); 5] {
+        [
+            ("switched", self.switched),
+            ("running", self.running),
+            ("unreliable_stack", self.unreliable),
+            ("sleeping_on_patched", self.sleeping),
+            ("other", self.other),
+        ]
+    }
+}
+
+/// Whether the record of a kernel step of this kind carries the verdict counts: the steps that close a transition
+/// (`klp_complete_transition`, `klp_reverse_transition`, `klp_cancel_transition`). The step that opens one is left
+/// out: by the time it is read the kernel has usually made its first pass, so its counts would not mark the start.
+pub fn takes_checks(kind: u32) -> bool {
+    use klp_watch_common::kind::*;
+    matches!(
+        kind,
+        COMPLETE_TRANSITION | REVERSE_TRANSITION | CANCEL_TRANSITION
+    )
+}
+
 impl Record {
     pub fn to_line(&self) -> String {
         serde_json::to_string(self).expect("a Record always serializes")
@@ -151,6 +245,7 @@ pub fn from_event(ev: &Event, offset_ns: i128) -> Record {
         comm: comm(&ev.comm),
         target,
         ret,
+        checks: None,
     }
 }
 
@@ -234,6 +329,46 @@ mod tests {
     }
 
     #[test]
+    fn checks_since_an_earlier_read() {
+        let base = Checks::from_counts([10, 1, 0, 4, 0]);
+        let now = Checks::from_counts([25, 1, 2, 9, 0]);
+        assert_eq!(
+            now.since(&base),
+            Some(Checks::from_counts([15, 0, 2, 5, 0]))
+        );
+        // A count that went down is not a later read of the same counters.
+        assert_eq!(base.since(&now), None);
+        assert_eq!(
+            now.rows().map(|(l, _)| l),
+            [
+                "switched",
+                "running",
+                "unreliable_stack",
+                "sleeping_on_patched",
+                "other"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_the_steps_that_close_a_transition_take_checks() {
+        let with: Vec<u32> = (0..PROBES.len() as u32)
+            .filter(|k| takes_checks(*k))
+            .collect();
+        assert_eq!(
+            with,
+            vec![
+                kind::COMPLETE_TRANSITION,
+                kind::REVERSE_TRANSITION,
+                kind::CANCEL_TRANSITION
+            ]
+        );
+        // A record without them prints no checks field.
+        let v = parse(&from_event(&event(kind::COMPLETE_TRANSITION, 0, "x"), 0).to_line());
+        assert!(v.get("checks").is_none());
+    }
+
+    #[test]
     fn unknown_kind_is_named_not_dropped() {
         let v = parse(&from_event(&event(99, 0, "x"), 0).to_line());
         assert_eq!(v["function"], "unknown kind 99");
@@ -281,6 +416,45 @@ mod tests {
                 drops: 3,
                 drops_unknown: true,
                 malformed: 0,
+            },
+            Record::Klp {
+                function: "klp_complete_transition".into(),
+                ts_ns: 6,
+                wall_ns: 7,
+                pid: 1,
+                tid: 1,
+                comm: "kworker/0:1".into(),
+                target: None,
+                ret: None,
+                checks: Some(Checks {
+                    switched: 120,
+                    running: 2,
+                    unreliable: 0,
+                    sleeping: 31,
+                    other: 0,
+                }),
+            },
+            Record::Transition {
+                wall_ns: 8,
+                target: "patched".into(),
+                result: "completed".into(),
+                duration_ns: 31_000_000_000,
+                passes: Some(32),
+                checks: Some(Checks::default()),
+            },
+            Record::Transition {
+                wall_ns: 9,
+                target: "unpatched".into(),
+                result: "ended".into(),
+                duration_ns: 700_000_000,
+                passes: None,
+                checks: None,
+            },
+            Record::Replaced {
+                wall_ns: 10,
+                patch: "cumulative_2".into(),
+                replaced: vec!["cumulative_1".into()],
+                returned: vec!["vmlinux/cmdline_proc_show,1".into()],
             },
         ];
         for r in records {

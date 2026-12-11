@@ -7,6 +7,12 @@
 # without eBPF the held transition must be counted as ended after more than 1 s. While the transition is held the
 # pending-task gauge must be above 0, and 0 once it ends. A miss means a dashboard or rule built on these metrics
 # shows the wrong history.
+#
+# Each transition must also get one `transition` line, as many by target and result as the histogram counts. With
+# eBPF every one has at least one pass and the held one more than one, the pass histogram counts what the duration
+# histogram counts, and where the hold probes attached the held transition's verdicts include the busy kworker
+# sleeping in the function the patch changes, which `klp_watch_task_checks_total` shows too. Without eBPF no line
+# has passes or verdicts. Every duration series has its 15 s bucket.
 . "$(dirname "$0")/lib.sh"
 test_init
 P=test_klp_callbacks_demo
@@ -67,8 +73,57 @@ for c in $(grep "^${H}_count" "$TF" | sed 's/^[^{]*{\([^}]*\)} \(.*\)$/\1=\2/');
 	[ "$(value "${H}_bucket{$l,le=\"+Inf\"}")" = "$v" ] || fail "histogram: +Inf bucket is not the count for {$l}"
 done
 
+for c in $(grep "^${H}_count" "$TF" | sed 's/^[^{]*{\([^}]*\)} .*$/\1/'); do
+	grep -q "^${H}_bucket{$c,le=\"15\"} " "$TF" || fail "histogram: no 15 s bucket for {$c}"
+done
+
 kill -TERM "$WATCH_PID"; rc=0; wait "$WATCH_PID" || rc=$?; WATCH_PID=
 [ "$rc" = 0 ] || fail "agent-exit: the agent exited $rc"
+
+# The transition lines against the textfile the agent left.
+hold_ret='"function":"klp_check_and_switch_task","program":"on_check_and_switch_task_ret","on_return":true,"attached":true'
+holds=0
+grep -q "$hold_ret" "$KLPW_WORK/agent.jsonl" && holds=1
+out=$(python3 - "$KLPW_WORK/agent.jsonl" "$TF" "$KLPW_MODE" "$holds" <<'EOF'
+import json, re, sys
+log, prom, mode, holds = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+recs = [json.loads(l) for l in open(log) if l.startswith("{")]
+ts = [r for r in recs if r["event"] == "transition"]
+def series(name):
+    out = {}
+    for line in open(prom):
+        m = re.match(r'^' + name + r'\{target="([^"]+)",result="([^"]+)"\} (\S+)$', line)
+        if m:
+            out[(m.group(1), m.group(2))] = float(m.group(3))
+    return out
+want = {k: int(v) for k, v in series("klp_watch_transition_duration_seconds_count").items()}
+got = {}
+for t in ts:
+    got[(t["target"], t["result"])] = got.get((t["target"], t["result"]), 0) + 1
+if got != want:
+    sys.exit(f"lines: transition lines {got} != histogram counts {want}")
+if mode == "ebpf":
+    if any("passes" not in t or t["passes"] < 1 for t in ts):
+        sys.exit(f"passes: a transition with no pass: {ts}")
+    held = [t for t in ts if t["result"] == "reversed"]
+    if len(held) != 1 or held[0]["passes"] < 2:
+        sys.exit(f"passes: the held transition made fewer than 2 passes: {held}")
+    passes = {k: int(v) for k, v in series("klp_watch_transition_passes_count").items()}
+    if passes != want:
+        sys.exit(f"passes: pass histogram counts {passes} != duration counts {want}")
+    if holds:
+        if held[0].get("checks", {}).get("sleeping", 0) < 1:
+            sys.exit(f"checks: the held transition has no sleeping verdict: {held[0]}")
+        m = re.search(r'^klp_watch_task_checks_total\{verdict="sleeping_on_patched"\} (\d+)$', open(prom).read(), re.M)
+        if not m or int(m.group(1)) < 1:
+            sys.exit("checks: klp_watch_task_checks_total shows no sleeping verdict")
+else:
+    if any("passes" in t or "checks" in t for t in ts):
+        sys.exit(f"lines: passes or verdicts without eBPF: {ts}")
+print(f"{len(ts)} transition lines, hold probes {'attached' if holds else 'not attached'}")
+EOF
+) || fail "$out"
+log "$out"
 unload_mod $P
 unload_mod $BUSY
 pass

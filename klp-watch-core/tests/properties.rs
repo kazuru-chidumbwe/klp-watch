@@ -31,6 +31,7 @@ fn object() -> impl Strategy<Value = Object> {
         name,
         patched,
         functions,
+        function_entries: (0..functions).map(|i| format!("f{i},1")).collect(),
     })
 }
 
@@ -490,6 +491,7 @@ proptest! {
                         name: oname.clone(),
                         patched: patched.as_deref().and_then(expected_flag),
                         functions: *functions,
+                        function_entries: (0..*functions).map(|i| format!("func{i},1")).collect(),
                     })
                     .collect(),
             })
@@ -899,6 +901,7 @@ fn klp_record() -> impl Strategy<Value = Record> {
             comm: "insmod".into(),
             target: None,
             ret,
+            checks: None,
         })
 }
 

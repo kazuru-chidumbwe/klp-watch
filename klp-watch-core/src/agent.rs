@@ -62,6 +62,10 @@ pub fn record_priority(r: &Record) -> u8 {
             attached: false, ..
         } => prio::WARNING,
         Record::Probe { .. } => prio::DEBUG,
+        // A transition whose closing step went missing: the record of it is incomplete.
+        Record::Transition { result, .. } if result == "lost" => prio::WARNING,
+        // A replacement that returned functions to their original code.
+        Record::Replaced { returned, .. } if !returned.is_empty() => prio::NOTICE,
         // Lost or unreadable events make the run's record incomplete.
         Record::Stop {
             drops,
@@ -408,7 +412,36 @@ mod tests {
             comm: "insmod".to_string(),
             target: None,
             ret,
+            checks: None,
         }
+    }
+
+    #[test]
+    fn transition_and_replaced_priorities() {
+        let t = |result: &str| Record::Transition {
+            wall_ns: 1,
+            target: "patched".into(),
+            result: result.into(),
+            duration_ns: 5,
+            passes: Some(1),
+            checks: None,
+        };
+        assert_eq!(record_priority(&t("completed")), prio::INFO);
+        assert_eq!(record_priority(&t("lost")), prio::WARNING);
+        let r = Record::Replaced {
+            wall_ns: 1,
+            patch: "c2".into(),
+            replaced: vec!["c1".into()],
+            returned: vec![],
+        };
+        assert_eq!(record_priority(&r), prio::INFO);
+        let r = Record::Replaced {
+            wall_ns: 1,
+            patch: "c2".into(),
+            replaced: vec!["c1".into()],
+            returned: vec!["vmlinux/f,1".into()],
+        };
+        assert_eq!(record_priority(&r), prio::NOTICE);
     }
 
     fn states(v: &[Record]) -> Vec<(String, AlertState)> {

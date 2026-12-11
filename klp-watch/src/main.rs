@@ -8,11 +8,11 @@ use aya::{
     maps::{Array, HashMap, MapData, PerCpuArray, RingBuf},
     programs::KProbe,
 };
-use klp_watch_common::{DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, offset};
+use klp_watch_common::{DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, offset, verdict};
 use klp_watch_core::{
     agent::DropCount,
     btf, clock, doctor,
-    record::{self, Record},
+    record::{self, Checks, Record},
     sysfs::{self, Snapshot},
     tasks::{self, BlockTracker, TrampolineCheck},
     transitions::TransitionMetrics,
@@ -177,9 +177,11 @@ fn check_sysfs(last: &mut Snapshot, tramp: &mut TrampolineCheck, out: &mut dyn F
     }
 }
 
-/// Pass every event waiting in the ring buffer to `out`.
+/// Pass every event waiting in the ring buffer to `out`. A step that closes a transition carries the verdict counts
+/// read as it is passed on (`record::takes_checks`), when `verdicts` is there.
 fn drain(
     ring: &mut RingBuf<MapData>,
+    verdicts: Option<&Verdicts>,
     events: &mut u64,
     malformed: &mut u64,
     out: &mut dyn FnMut(&Record),
@@ -190,10 +192,36 @@ fn drain(
         match record::decode(&item) {
             Some(ev) => {
                 *events += 1;
-                out(&record::from_event(&ev, offset));
+                let mut r = record::from_event(&ev, offset);
+                if record::takes_checks(ev.kind)
+                    && let Record::Klp { checks, .. } = &mut r
+                {
+                    *checks = verdicts.and_then(Verdicts::read);
+                }
+                out(&r);
             }
             None => *malformed += 1,
         }
+    }
+}
+
+/// The `VERDICTS` map: every return of `klp_check_and_switch_task` by its value, per CPU.
+struct Verdicts(PerCpuArray<MapData, u64>);
+
+impl Verdicts {
+    /// The counts summed over the CPUs; None when any read fails.
+    fn read(&self) -> Option<Checks> {
+        let mut c = [0u64; verdict::COUNT as usize];
+        for (i, slot) in c.iter_mut().enumerate() {
+            match self.0.get(&(i as u32), 0) {
+                Ok(v) => *slot = v.iter().sum(),
+                Err(e) => {
+                    warn!("read VERDICTS failed: {e}");
+                    return None;
+                }
+            }
+        }
+        Some(Checks::from_counts(c))
     }
 }
 
@@ -207,6 +235,9 @@ struct Tracer {
     drop_count: DropCount,
     /// The kernel's last verdict on each task it could not switch, when both hold probes are attached.
     holds: Option<HashMap<MapData, u32, HoldEntry>>,
+    /// The verdict counts, when both hold probes are attached. Taken out by the caller (`take_verdicts`), so it can
+    /// read them while the ring buffer is borrowed.
+    verdicts: Option<Verdicts>,
 }
 
 /// Load and attach one probe and pass its Probe record to `out`. True if it is attached.
@@ -239,10 +270,13 @@ fn probe_record(probe: &Probe, error: Option<String>) -> Record {
 /// The hold probes record why the kernel could not switch a task. They need the offset of the thread id in
 /// `struct task_struct`, read from the kernel's BTF. Without it, or when either probe does not attach (kernels
 /// before `klp_check_and_switch_task`, such as mainline 5.15), blocked tasks get a reason inferred from /proc.
+/// The maps the hold probes fill: the last verdict on each task held, and the count of every verdict.
+type HoldMaps = (HashMap<MapData, u32, HoldEntry>, Verdicts);
+
 fn attach_hold_probes(
     ebpf: &mut Ebpf,
     out: &mut dyn FnMut(&Record),
-) -> anyhow::Result<Option<HashMap<MapData, u32, HoldEntry>>> {
+) -> anyhow::Result<Option<HoldMaps>> {
     let pid_offset = match btf::task_pid_offset(Path::new(VMLINUX_BTF)) {
         Ok(o) => o,
         Err(e) => {
@@ -273,7 +307,13 @@ fn attach_hold_probes(
     let holds = ebpf
         .take_map("HOLDS")
         .ok_or_else(|| anyhow!("no HOLDS map"))?;
-    Ok(Some(HashMap::try_from(holds)?))
+    let verdicts = ebpf
+        .take_map("VERDICTS")
+        .ok_or_else(|| anyhow!("no VERDICTS map"))?;
+    Ok(Some((
+        HashMap::try_from(holds)?,
+        Verdicts(PerCpuArray::try_from(verdicts)?),
+    )))
 }
 
 /// Load the eBPF object, programs not yet loaded into the kernel.
@@ -302,7 +342,7 @@ impl Tracer {
         for probe in PROBES.iter() {
             attach(&mut ebpf, probe, out)?;
         }
-        let holds = attach_hold_probes(&mut ebpf, out)?;
+        let (holds, verdicts) = attach_hold_probes(&mut ebpf, out)?.unzip();
         let drops = PerCpuArray::<_, u64>::try_from(
             ebpf.take_map("DROPS")
                 .ok_or_else(|| anyhow!("no DROPS map"))?,
@@ -320,7 +360,13 @@ impl Tracer {
             drops,
             drop_count: DropCount::default(),
             holds,
+            verdicts,
         })
+    }
+
+    /// The verdict counts, for the caller to keep beside the tracer (None without the hold probes, or when taken).
+    fn take_verdicts(&mut self) -> Option<Verdicts> {
+        self.verdicts.take()
     }
 
     /// Give blocked tasks the reason the kernel recorded for them since `since_ns` (CLOCK_MONOTONIC).
@@ -371,14 +417,20 @@ async fn main() -> anyhow::Result<()> {
 
     // Every record also passes through the transition tracker, which knows when the kernel started the running
     // transition (for the window of the kernel's hold verdicts, `tasks::holds_since`).
+    // A transition that ends also gets its `transition` line, right after the step that ended it.
     let kernel = std::cell::RefCell::new(TransitionMetrics::default());
     let mut out = |r: &Record| {
         kernel.borrow_mut().record(r, true);
-        emit(r)
+        emit(r);
+        let closed = kernel.borrow_mut().take_closed();
+        for t in &closed {
+            emit(t);
+        }
     };
     // The object loads before the first line, so a run without root prints only the error.
     let mut probes = Vec::new();
     let mut tracer = Tracer::load(&mut |r: &Record| probes.push(r.clone()))?;
+    let verdicts = tracer.take_verdicts();
     out(&Record::Start {
         version: env!("CARGO_PKG_VERSION").to_string(),
         kernel: kernel_release(),
@@ -405,7 +457,7 @@ async fn main() -> anyhow::Result<()> {
             _ = sigterm.recv() => break,
             guard = tracer.fd.readable_mut() => {
                 let mut guard = guard?;
-                drain(guard.get_inner_mut(), &mut events, &mut malformed, &mut out);
+                drain(guard.get_inner_mut(), verdicts.as_ref(), &mut events, &mut malformed, &mut out);
                 guard.clear_ready();
                 // A transition step changes sysfs; record the change next to the event.
                 check_sysfs(&mut snapshot, &mut tramp, &mut out);
@@ -448,7 +500,13 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Events that arrived after the last wake-up.
-    drain(tracer.fd.get_mut(), &mut events, &mut malformed, &mut out);
+    drain(
+        tracer.fd.get_mut(),
+        verdicts.as_ref(),
+        &mut events,
+        &mut malformed,
+        &mut out,
+    );
     check_sysfs(&mut snapshot, &mut tramp, &mut out);
     let d = tracer.dropped();
     out(&Record::Stop {

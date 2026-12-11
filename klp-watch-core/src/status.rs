@@ -42,6 +42,8 @@ pub struct Object {
     pub patched: Option<bool>,
     /// Number of `<function>,<sympos>` entries under the object.
     pub functions: usize,
+    /// The `<function>,<sympos>` entries themselves, sorted.
+    pub function_entries: Vec<String>,
 }
 
 /// One patch under `/sys/kernel/livepatch`. Attributes the kernel does not have are None, never false.
@@ -168,10 +170,15 @@ pub fn read_patches(root: &Path) -> Result<Option<Vec<Patch>>, String> {
     for (name, dir) in subdirs(root) {
         let objects = subdirs(&dir)
             .into_iter()
-            .map(|(oname, odir)| Object {
-                name: oname,
-                patched: flag(&odir.join("patched")),
-                functions: subdirs(&odir).len(),
+            .map(|(oname, odir)| {
+                let function_entries: Vec<String> =
+                    subdirs(&odir).into_iter().map(|(f, _)| f).collect();
+                Object {
+                    name: oname,
+                    patched: flag(&odir.join("patched")),
+                    functions: function_entries.len(),
+                    function_entries,
+                }
             })
             .collect();
         let (enabled, transition) = (flag(&dir.join("enabled")), flag(&dir.join("transition")));
@@ -213,6 +220,89 @@ pub fn livepatch_modules(root: &Path) -> Vec<String> {
         })
         .map(|(name, _)| name)
         .collect()
+}
+
+/// The functions `old` changes that `new` does not, as `<object>/<function>,<sympos>`, sorted: when the cumulative
+/// patch `new` replaces `old`, the kernel returns these to their original code.
+pub fn returned(old: &Patch, new: &Patch) -> Vec<String> {
+    let mut out = Vec::new();
+    for o in &old.objects {
+        let kept = new.objects.iter().find(|n| n.name == o.name);
+        for f in &o.function_entries {
+            if !kept.is_some_and(|n| n.function_entries.contains(f)) {
+                out.push(format!("{}/{f}", o.name));
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The patches the agent saw in earlier status rounds, to tell which ones a cumulative patch replaced.
+///
+/// The kernel removes a replaced patch from sysfs once the cumulative patch's transition completes. A patch that
+/// leaves sysfs is taken as replaced by a cumulative patch still present (its `replace` reads 1) that is newer than
+/// it: first seen in a later round, or in the same round while in transition. Before Linux 6.11 there is no
+/// `replace` attribute, so a replacement is not told from a disable and nothing is reported; the function entries in
+/// `klp-watch status --json` still let the two patches be compared.
+#[derive(Clone, Debug, Default)]
+pub struct ReplaceWatch {
+    round: u64,
+    /// Each patch present at the last round: the round it was first seen in, whether it was in transition then, and
+    /// its last state.
+    seen: BTreeMap<String, (u64, bool, Patch)>,
+}
+
+impl ReplaceWatch {
+    /// Take one round's patches; returns a `replaced` record for each cumulative patch that replaced patches since
+    /// the last round.
+    pub fn update(&mut self, now: &[Patch], wall_ns: u64) -> Vec<crate::record::Record> {
+        self.round += 1;
+        let round = self.round;
+        let mut next = BTreeMap::new();
+        for p in now {
+            let (first, in_transition) = match self.seen.get(&p.name) {
+                Some((first, t, _)) => (*first, *t),
+                None => (round, p.transition == Some(true)),
+            };
+            next.insert(p.name.clone(), (first, in_transition, p.clone()));
+        }
+        let mut gone: Vec<(u64, Patch)> = self
+            .seen
+            .iter()
+            .filter(|(name, _)| !next.contains_key(*name))
+            .map(|(_, (first, _, p))| (*first, p.clone()))
+            .collect();
+        // The newest cumulative patch first, so a patch gone is given to the one that replaced it last.
+        let mut cumulative: Vec<&(u64, bool, Patch)> = next
+            .values()
+            .filter(|(_, _, p)| p.replace == Some(true))
+            .collect();
+        cumulative.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
+        let mut out = Vec::new();
+        for (first, in_transition, p) in cumulative {
+            let (replaced, rest): (Vec<_>, Vec<_>) = gone.into_iter().partition(|(g_first, _)| {
+                *first > *g_first || (*first == *g_first && *in_transition)
+            });
+            gone = rest;
+            if replaced.is_empty() {
+                continue;
+            }
+            let mut returned_fns: Vec<String> =
+                replaced.iter().flat_map(|(_, g)| returned(g, p)).collect();
+            returned_fns.sort();
+            returned_fns.dedup();
+            out.push(crate::record::Record::Replaced {
+                wall_ns,
+                patch: p.name.clone(),
+                replaced: replaced.into_iter().map(|(_, g)| g.name).collect(),
+                returned: returned_fns,
+            });
+        }
+        self.seen = next;
+        out
+    }
 }
 
 /// Kernel taint bit 15 from `/proc/sys/kernel/tainted`.
@@ -790,6 +880,105 @@ mod tests {
             objects: vec![],
         };
         assert_eq!(transition_since(&resumed, &[p], 1505)["p"], 1000);
+    }
+
+    fn patch_with(
+        name: &str,
+        replace: Option<bool>,
+        transition: bool,
+        objects: &[(&str, &[&str])],
+    ) -> Patch {
+        Patch {
+            name: name.into(),
+            enabled: Some(true),
+            transition: Some(transition),
+            replace,
+            stack_order: None,
+            objects: objects
+                .iter()
+                .map(|(o, fs)| Object {
+                    name: (*o).into(),
+                    patched: Some(true),
+                    functions: fs.len(),
+                    function_entries: fs.iter().map(|f| (*f).to_string()).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn replaced_records(v: Vec<crate::record::Record>) -> Vec<(String, Vec<String>, Vec<String>)> {
+        v.into_iter()
+            .map(|r| match r {
+                crate::record::Record::Replaced {
+                    patch,
+                    replaced,
+                    returned,
+                    ..
+                } => (patch, replaced, returned),
+                other => panic!("not a replaced record: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn returned_names_what_the_old_patch_changes_and_the_new_one_does_not() {
+        let old = patch_with(
+            "c1",
+            Some(true),
+            false,
+            &[("vmlinux", &["a,1", "b,1"]), ("ext4", &["c,1"])],
+        );
+        let new = patch_with("c2", Some(true), false, &[("vmlinux", &["b,1", "d,1"])]);
+        assert_eq!(returned(&old, &new), vec!["ext4/c,1", "vmlinux/a,1"]);
+        assert!(returned(&new, &new).is_empty());
+        // The same function at another position is another function.
+        let other = patch_with("c3", Some(true), false, &[("vmlinux", &["a,2", "b,1"])]);
+        assert_eq!(returned(&other, &old), vec!["vmlinux/a,2"]);
+    }
+
+    #[test]
+    fn a_newer_cumulative_patch_replaces_the_patches_that_leave() {
+        let c1 = patch_with("c1", Some(true), false, &[("vmlinux", &["a,1", "b,1"])]);
+        let c2 = patch_with("c2", Some(true), true, &[("vmlinux", &["b,1"])]);
+        let mut w = ReplaceWatch::default();
+        assert!(w.update(std::slice::from_ref(&c1), 1).is_empty());
+        // c2 loads and completes between two rounds: c1 is gone, c2 is newer.
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&c2), 2)),
+            vec![("c2".into(), vec!["c1".into()], vec!["vmlinux/a,1".into()])]
+        );
+        // Reported once.
+        assert!(w.update(std::slice::from_ref(&c2), 3).is_empty());
+    }
+
+    #[test]
+    fn a_patch_seen_with_a_cumulative_patch_in_transition_is_replaced_by_it() {
+        // At the agent's first round c2 is replacing c1; a round later c1 is gone.
+        let c1 = patch_with("c1", Some(true), false, &[("vmlinux", &["a,1"])]);
+        let c2 = patch_with("c2", Some(true), true, &[("vmlinux", &["a,1"])]);
+        let mut w = ReplaceWatch::default();
+        assert!(w.update(&[c1.clone(), c2.clone()], 1).is_empty());
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&c2), 2)),
+            vec![("c2".into(), vec!["c1".into()], vec![])]
+        );
+    }
+
+    #[test]
+    fn no_replacement_without_a_newer_cumulative_patch() {
+        let c1 = patch_with("c1", Some(true), false, &[("vmlinux", &["a,1"])]);
+        let p = patch_with("p", Some(false), false, &[("vmlinux", &["z,1"])]);
+        // p is newer than c1 and is disabled and removed: c1 did not replace it.
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&c1), 1);
+        w.update(&[c1.clone(), p.clone()], 2);
+        assert!(w.update(std::slice::from_ref(&c1), 3).is_empty());
+        // Before Linux 6.11 (no replace attribute) nothing is reported.
+        let old1 = patch_with("k1", None, false, &[("vmlinux", &["a,1"])]);
+        let old2 = patch_with("k2", None, true, &[("vmlinux", &["b,1"])]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&old1), 1);
+        assert!(w.update(std::slice::from_ref(&old2), 2).is_empty());
     }
 
     /// Build a sysfs tree from a capture (`capture.sh` format): `D <mode> <path>` for a directory and

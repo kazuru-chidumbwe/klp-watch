@@ -17,7 +17,7 @@ use klp_watch_core::{
     jsonlog::JsonLog,
     notify::{self, Alert as NotifyAlert, Notifier, Policy, Target},
     record::{self, Record},
-    status::{self, Inputs, Severity, TextfileGate, TextfileNote},
+    status::{self, Inputs, ReplaceWatch, Severity, TextfileGate, TextfileNote},
     sysfs::Snapshot,
     tasks::{self, BlockTracker, PacedScan, TrampolineCheck},
 };
@@ -337,6 +337,10 @@ impl Output {
         if let Some(alert) = agent::event_alert(r, wall_now()) {
             self.emit(&alert);
         }
+        // A transition that this record ended gets its `transition` line next.
+        for t in self.counters.transitions.take_closed() {
+            self.emit(&t);
+        }
     }
 
     /// A note about the agent's own metrics file, on standard error with a journald priority. It is about the
@@ -444,6 +448,7 @@ fn now_secs() -> u64 {
 }
 
 /// One status round: evaluate, raise or resolve alerts, refresh the textfile.
+#[allow(clippy::too_many_arguments)]
 fn status_round(
     o: &Options,
     out: &mut Output,
@@ -451,11 +456,16 @@ fn status_round(
     clock: &mut Clock,
     gate: &mut TextfileGate,
     scans: &mut PacedScan,
+    replaced: &mut ReplaceWatch,
     source: &str,
 ) {
     let now = now_secs();
     let patches = status::read_patches(Path::new(SYSFS));
     if let Ok(Some(list)) = &patches {
+        // Patches a cumulative patch replaced since the last round, and the functions that returned to original code.
+        for r in replaced.update(list, wall_now()) {
+            out.emit(&r);
+        }
         // With eBPF a new transition's age counts from the kernel's start of it, not from this round.
         let kernel_start = out.counters.transitions.kernel_start_ns().map(|start| {
             now.saturating_sub(clock::monotonic_ns().saturating_sub(start) / 1_000_000_000)
@@ -639,6 +649,8 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         out.emit(p);
     }
     let mut tracer = tracer;
+    // Kept beside the tracer, so the verdicts can be read while its ring buffer is borrowed.
+    let verdicts = tracer.as_mut().and_then(|t| t.take_verdicts());
 
     let mut snapshot = Snapshot::new();
     let mut tramp = TrampolineCheck::new(klp_watch_core::doctor::trampoline_effect(Path::new("/")));
@@ -648,6 +660,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut gate = TextfileGate::default();
     // Task scans take at most 10% of one CPU, however many threads the host runs (PacedScan).
     let mut scans = PacedScan::new(10);
+    let mut replaced = ReplaceWatch::default();
     status_round(
         &o,
         &mut out,
@@ -655,6 +668,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         &mut clock,
         &mut gate,
         &mut scans,
+        &mut replaced,
         source,
     );
 
@@ -678,7 +692,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 }
             } => {
                 let mut guard = guard?;
-                drain(guard.get_inner_mut(), &mut events, &mut malformed, &mut |r: &Record| out.emit(r));
+                drain(guard.get_inner_mut(), verdicts.as_ref(), &mut events, &mut malformed, &mut |r: &Record| out.emit(r));
                 guard.clear_ready();
                 check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
             }
@@ -732,7 +746,11 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                     out.counters.ring_drops = d.value;
                     out.counters.ring_drops_read_errors = d.read_errors;
                 }
-                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, &mut scans, source);
+                // The verdict counts grow during a held transition, not only at its close.
+                if let Some(c) = verdicts.as_ref().and_then(super::Verdicts::read) {
+                    out.counters.transitions.set_checks(c);
+                }
+                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, &mut scans, &mut replaced, source);
             }
         }
     }
@@ -740,10 +758,14 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     if let Some(t) = tracer.as_mut() {
         drain(
             t.fd.get_mut(),
+            verdicts.as_ref(),
             &mut events,
             &mut malformed,
             &mut |r: &Record| out.emit(r),
         );
+    }
+    if let Some(c) = verdicts.as_ref().and_then(super::Verdicts::read) {
+        out.counters.transitions.set_checks(c);
     }
     let d = tracer.as_mut().map(|t| t.dropped()).unwrap_or_default();
     out.counters.ring_drops = d.value;
@@ -755,6 +777,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         &mut clock,
         &mut gate,
         &mut scans,
+        &mut replaced,
         source,
     );
     out.emit(&Record::Stop {

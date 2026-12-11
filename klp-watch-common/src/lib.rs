@@ -166,7 +166,8 @@ unsafe impl aya::Pod for Event {}
 /// -EBUSY when the task is running on another CPU, -EINVAL when its stack is unreliable, and -EADDRINUSE when a
 /// function the transition changes is on its stack, with that function's name left in `*(const char **)arg`.
 /// These probes send no events: they keep the kernel's last verdict on each task it could not switch in the
-/// `HOLDS` map, keyed by thread id, which user space reads when it reports the blocking tasks.
+/// `HOLDS` map, keyed by thread id, which user space reads when it reports the blocking tasks, and count every verdict
+/// by its value in the `VERDICTS` map ([`verdict`]).
 pub const HOLD_PROBES: [Probe; 2] = [
     p(
         NO_EVENT,
@@ -215,6 +216,48 @@ pub struct HoldEntry {
 
 pub const HOLD_ENTRY_SIZE: usize = 144;
 const _: () = assert!(core::mem::size_of::<HoldEntry>() == HOLD_ENTRY_SIZE);
+
+/// What `klp_check_and_switch_task` returned, as indexes into the `VERDICTS` map, which counts every call on each
+/// CPU. The kernel makes the call for every task it tries to switch in each pass of `klp_try_complete_transition`,
+/// and, on kernels where the scheduler switches the task it runs (`__klp_sched_try_switch`), for that task.
+pub mod verdict {
+    /// 0: the task was switched.
+    pub const SWITCHED: u32 = 0;
+    /// -EBUSY: the task was running on another CPU.
+    pub const RUNNING: u32 = 1;
+    /// -EINVAL: the task's stack could not be read reliably.
+    pub const UNRELIABLE: u32 = 2;
+    /// -EADDRINUSE: a function the transition changes was on the task's stack.
+    pub const SLEEPING: u32 = 3;
+    /// Any other value.
+    pub const OTHER: u32 = 4;
+    /// Entries in the `VERDICTS` map.
+    pub const COUNT: u32 = 5;
+}
+
+/// The `VERDICTS` index for a return value of `klp_check_and_switch_task`.
+pub const fn verdict_index(ret: i32) -> u32 {
+    if ret == 0 {
+        verdict::SWITCHED
+    } else if ret == -EBUSY {
+        verdict::RUNNING
+    } else if ret == -EINVAL {
+        verdict::UNRELIABLE
+    } else if ret == -EADDRINUSE {
+        verdict::SLEEPING
+    } else {
+        verdict::OTHER
+    }
+}
+
+const _: () = {
+    assert!(verdict_index(0) == verdict::SWITCHED);
+    assert!(verdict_index(-EBUSY) == verdict::RUNNING);
+    assert!(verdict_index(-EINVAL) == verdict::UNRELIABLE);
+    assert!(verdict_index(-EADDRINUSE) == verdict::SLEEPING);
+    assert!(verdict_index(-1) == verdict::OTHER);
+    assert!(verdict_index(1) == verdict::OTHER);
+};
 
 /// Kernel structure offsets user space reads from BTF and hands to the eBPF program in the `OFFSETS` map. The
 /// program is built without CO-RE relocations, so it cannot find a field by name itself.

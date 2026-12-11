@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- New record `transition`: one line for each transition that ends, after the step that ended it, with its target,
+  result and duration; with eBPF also `passes`, the calls of `klp_try_complete_transition` while it ran, and `checks`,
+  the kernel's verdicts on tasks during it (switched, running, unreliable stack, sleeping on a function the
+  transition changes, other). The verdicts come from a new count of every return of `klp_check_and_switch_task`,
+  kept by the hold probe, and the record of each step that closes a transition carries the cumulative count.
+- New agent metrics: `klp_watch_transition_passes`, a histogram of passes per transition by target and result (eBPF
+  only), and `klp_watch_task_checks_total{verdict}`, the kernel's checks of tasks by verdict (eBPF with the hold
+  probes).
+- `klp_watch_transition_duration_seconds` gains a 15 s bucket, the interval of the kernel's fake signal to tasks
+  that still hold a transition.
+- `klp-watch status --json` lists each object's `<function>,<sympos>` entries (`function_entries`). New record
+  `replaced`: from Linux 6.11, when patches leave sysfs while a newer cumulative patch is present, the agent names
+  the patches it replaced and the functions they changed that it does not, which the replacement returned to their
+  original code.
+
 ## 0.4.2 (2026-12-16)
 
 - New alert `trampoline-on-stack` and record `trampoline`: when a patch starts a transition, the tasks asleep
