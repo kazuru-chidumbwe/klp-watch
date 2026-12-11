@@ -412,6 +412,7 @@ mod tests {
             comm: "insmod".to_string(),
             target: None,
             ret,
+            replace: None,
             checks: None,
         }
     }

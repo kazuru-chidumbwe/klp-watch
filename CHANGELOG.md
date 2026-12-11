@@ -13,9 +13,10 @@
 - `klp_watch_transition_duration_seconds` gains a 15 s bucket, the interval of the kernel's fake signal to tasks
   that still hold a transition.
 - `klp-watch status --json` lists each object's `<function>,<sympos>` entries (`function_entries`). New record
-  `replaced`: from Linux 6.11, when patches leave sysfs while a newer cumulative patch is present, the agent names
-  the patches it replaced and the functions they changed that it does not, which the replacement returned to their
-  original code.
+  `replaced`: when patches leave sysfs while a newer cumulative patch is present, the agent names the patches it
+  replaced and the functions they changed that it does not, which the replacement returned to their original code.
+  With eBPF this works on any kernel with BTF: the probe on `klp_enable_patch` reads the patch's `replace` flag,
+  which its `klp` record now carries (`replace`). Without eBPF it needs the sysfs `replace` attribute (Linux 6.11).
 
 ## 0.4.2 (2026-12-16)
 

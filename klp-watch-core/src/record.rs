@@ -40,6 +40,10 @@ pub enum Record {
         /// Return probes only: the function's return value.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ret: Option<i64>,
+        /// `klp_enable_patch` only: whether the patch is cumulative (its `replace` flag), read from the kernel's
+        /// patch structure. Absent when it could not be read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace: Option<bool>,
         /// Steps that close a transition only (`takes_checks`): every verdict of `klp_check_and_switch_task`
         /// since klp-watch attached, read when the step was read from the ring buffer. Absent without the hold
         /// probes or when the read failed.
@@ -228,10 +232,11 @@ fn comm(raw: &[u8; 16]) -> String {
 /// The record for one kernel event, with wall time from the realtime offset sampled at read.
 pub fn from_event(ev: &Event, offset_ns: i128) -> Record {
     let probe = PROBES.get(ev.kind as usize);
-    let (target, ret) = match probe.map(|p| p.arg) {
-        Some(Arg::Target) => (Some(target_name(ev.arg)), None),
-        Some(Arg::Return) => (None, Some(ev.arg)),
-        _ => (None, None),
+    let (target, ret, replace) = match probe.map(|p| p.arg) {
+        Some(Arg::Target) => (Some(target_name(ev.arg)), None, None),
+        Some(Arg::Return) => (None, Some(ev.arg), None),
+        Some(Arg::Replace) => (None, None, (ev.arg >= 0).then_some(ev.arg == 1)),
+        _ => (None, None, None),
     };
     Record::Klp {
         function: probe.map_or_else(
@@ -245,6 +250,7 @@ pub fn from_event(ev: &Event, offset_ns: i128) -> Record {
         comm: comm(&ev.comm),
         target,
         ret,
+        replace,
         checks: None,
     }
 }
@@ -311,6 +317,20 @@ mod tests {
         let v = parse(&from_event(&event(kind::ENABLE_PATCH_RET, -22, "insmod"), 0).to_line());
         assert_eq!(v["function"], "klp_enable_patch");
         assert_eq!(v["ret"], -22);
+    }
+
+    #[test]
+    fn enable_carries_the_replace_flag_when_read() {
+        let v = parse(&from_event(&event(kind::ENABLE_PATCH, 1, "insmod"), 0).to_line());
+        assert_eq!(v["replace"], true);
+        let v = parse(&from_event(&event(kind::ENABLE_PATCH, 0, "insmod"), 0).to_line());
+        assert_eq!(v["replace"], false);
+        // -1: the probe could not read it, so the line says nothing.
+        let v = parse(&from_event(&event(kind::ENABLE_PATCH, -1, "insmod"), 0).to_line());
+        assert!(v.get("replace").is_none());
+        // Other steps never carry it.
+        let v = parse(&from_event(&event(kind::START_TRANSITION, 1, "insmod"), 0).to_line());
+        assert!(v.get("replace").is_none());
     }
 
     #[test]
@@ -426,6 +446,7 @@ mod tests {
                 comm: "kworker/0:1".into(),
                 target: None,
                 ret: None,
+                replace: None,
                 checks: Some(Checks {
                     switched: 120,
                     running: 2,

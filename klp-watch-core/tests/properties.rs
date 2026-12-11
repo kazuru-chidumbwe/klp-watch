@@ -901,6 +901,7 @@ fn klp_record() -> impl Strategy<Value = Record> {
             comm: "insmod".into(),
             target: None,
             ret,
+            replace: None,
             checks: None,
         })
 }

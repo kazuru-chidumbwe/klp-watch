@@ -52,8 +52,20 @@ fn emit(kind: u32, arg: i64) -> u32 {
 
 // Program names and kinds match klp_watch_common::PROBES.
 #[kprobe]
-pub fn on_enable_patch(_ctx: ProbeContext) -> u32 {
-    emit(kind::ENABLE_PATCH, 0)
+pub fn on_enable_patch(ctx: ProbeContext) -> u32 {
+    // int klp_enable_patch(struct klp_patch *patch): patch->replace marks a cumulative patch.
+    let off = OFFSETS.get(offset::KLP_PATCH_REPLACE).copied().unwrap_or(0);
+    let replace = match ctx.arg::<u64>(0) {
+        Some(patch) if patch != 0 && off != 0 => {
+            // SAFETY: bpf_probe_read_kernel checks the read; a fault returns an error.
+            match unsafe { bpf_probe_read_kernel((patch + u64::from(off)) as *const u8) } {
+                Ok(v) => i64::from(v != 0),
+                Err(_) => -1,
+            }
+        }
+        _ => -1,
+    };
+    emit(kind::ENABLE_PATCH, replace)
 }
 
 #[kretprobe]

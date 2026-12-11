@@ -242,19 +242,103 @@ pub fn returned(old: &Patch, new: &Patch) -> Vec<String> {
 /// The patches the agent saw in earlier status rounds, to tell which ones a cumulative patch replaced.
 ///
 /// The kernel removes a replaced patch from sysfs once the cumulative patch's transition completes. A patch that
-/// leaves sysfs is taken as replaced by a cumulative patch still present (its `replace` reads 1) that is newer than
-/// it: first seen in a later round, or in the same round while in transition. Before Linux 6.11 there is no
-/// `replace` attribute, so a replacement is not told from a disable and nothing is reported; the function entries in
-/// `klp-watch status --json` still let the two patches be compared.
+/// leaves sysfs is taken as replaced by a cumulative patch still present that is newer than it: first seen in a later
+/// round, or in the same round while in transition.
+///
+/// Whether a patch is cumulative comes from its `replace` attribute (Linux 6.11 and later) or, on any kernel, from
+/// the eBPF probe on `klp_enable_patch`, which reads the patch's `replace` flag (`event`). The kernel enables one
+/// patch at a time and creates its sysfs directory inside that call, so the flag of each successful enable belongs
+/// to the next patch that appears without the attribute. When patches and flags cannot be paired one to one, or
+/// differ, no flag is given; a patch gone while a newer patch's flag is still awaited waits a few rounds for it.
+/// With neither source nothing is reported; the function entries in `klp-watch status --json` still let two patches
+/// be compared.
 #[derive(Clone, Debug, Default)]
 pub struct ReplaceWatch {
     round: u64,
     /// Each patch present at the last round: the round it was first seen in, whether it was in transition then, and
     /// its last state.
     seen: BTreeMap<String, (u64, bool, Patch)>,
+    /// `klp_enable_patch` calls not yet returned, by thread: the flag read at entry.
+    entering: BTreeMap<u32, Option<bool>>,
+    /// Successful enables not yet paired with a patch: the round of the return, and the flag.
+    enabled: Vec<(u64, Option<bool>)>,
+    /// Present patches first seen without a `replace` attribute and not yet paired with an enable, and that round.
+    unpaired: BTreeMap<String, u64>,
+    /// Flags the enable probe gave present patches.
+    flags: BTreeMap<String, bool>,
+    /// Patches gone while a newer patch's flag was awaited: the round each was first seen in, the patch, and the
+    /// round it left.
+    waiting: Vec<(u64, Patch, u64)>,
 }
 
+/// Rounds an enable, a patch or a gone patch waits to be paired before it is given up.
+const PAIR_ROUNDS: u64 = 5;
+
 impl ReplaceWatch {
+    /// Take a record of the eBPF probes: the entry and return of `klp_enable_patch` give each successful enable's
+    /// flag. Every other record is ignored.
+    pub fn event(&mut self, r: &crate::record::Record) {
+        let crate::record::Record::Klp {
+            function,
+            tid,
+            ret,
+            replace,
+            ..
+        } = r
+        else {
+            return;
+        };
+        if function != "klp_enable_patch" {
+            return;
+        }
+        match ret {
+            None => {
+                self.entering.insert(*tid, *replace);
+            }
+            Some(0) => {
+                if let Some(flag) = self.entering.remove(tid) {
+                    self.enabled.push((self.round, flag));
+                }
+            }
+            Some(_) => {
+                self.entering.remove(tid);
+            }
+        }
+    }
+
+    /// Pair new patches without the attribute with the flags of successful enables, when that is unambiguous.
+    fn pair(&mut self, now: &[Patch]) {
+        let round = self.round;
+        let present = |name: &str| now.iter().any(|p| p.name == name);
+        self.unpaired
+            .retain(|name, r| present(name) && round - *r <= PAIR_ROUNDS);
+        self.flags.retain(|name, _| present(name));
+        self.enabled.retain(|(r, _)| round - *r <= PAIR_ROUNDS);
+        // Where sysfs shows the attribute it is the answer, and the flags are not needed.
+        if now.iter().any(|p| p.replace.is_some()) {
+            self.enabled.clear();
+            self.unpaired.clear();
+            return;
+        }
+        if self.unpaired.is_empty() || self.enabled.is_empty() {
+            return;
+        }
+        let first = self.enabled[0].1;
+        let same = self.enabled.iter().all(|(_, f)| *f == first);
+        if self.unpaired.len() == self.enabled.len() && (self.enabled.len() == 1 || same) {
+            for name in std::mem::take(&mut self.unpaired).into_keys() {
+                if let Some(f) = first {
+                    self.flags.insert(name, f);
+                }
+            }
+            self.enabled.clear();
+        } else if self.unpaired.len() == self.enabled.len() {
+            // As many of each but different flags: which is which cannot be told.
+            self.unpaired.clear();
+            self.enabled.clear();
+        }
+    }
+
     /// Take one round's patches; returns a `replaced` record for each cumulative patch that replaced patches since
     /// the last round.
     pub fn update(&mut self, now: &[Patch], wall_ns: u64) -> Vec<crate::record::Record> {
@@ -264,27 +348,46 @@ impl ReplaceWatch {
         for p in now {
             let (first, in_transition) = match self.seen.get(&p.name) {
                 Some((first, t, _)) => (*first, *t),
-                None => (round, p.transition == Some(true)),
+                None => {
+                    if p.replace.is_none() {
+                        self.unpaired.insert(p.name.clone(), round);
+                    }
+                    (round, p.transition == Some(true))
+                }
             };
             next.insert(p.name.clone(), (first, in_transition, p.clone()));
         }
+        self.pair(now);
         let mut gone: Vec<(u64, Patch)> = self
             .seen
             .iter()
             .filter(|(name, _)| !next.contains_key(*name))
             .map(|(_, (first, _, p))| (*first, p.clone()))
             .collect();
+        let mut left: BTreeMap<String, u64> =
+            gone.iter().map(|(_, p)| (p.name.clone(), round)).collect();
+        for (first, p, r) in std::mem::take(&mut self.waiting) {
+            if !next.contains_key(&p.name) && !left.contains_key(&p.name) {
+                left.insert(p.name.clone(), r);
+                gone.push((first, p));
+            }
+        }
         // The newest cumulative patch first, so a patch gone is given to the one that replaced it last.
         let mut cumulative: Vec<&(u64, bool, Patch)> = next
             .values()
-            .filter(|(_, _, p)| p.replace == Some(true))
+            .filter(|(_, _, p)| {
+                p.replace.or_else(|| self.flags.get(&p.name).copied()) == Some(true)
+            })
             .collect();
         cumulative.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.name.cmp(&b.2.name)));
+        let newer = |first: u64, in_transition: bool, g_first: u64| {
+            first > g_first || (first == g_first && in_transition)
+        };
         let mut out = Vec::new();
         for (first, in_transition, p) in cumulative {
-            let (replaced, rest): (Vec<_>, Vec<_>) = gone.into_iter().partition(|(g_first, _)| {
-                *first > *g_first || (*first == *g_first && *in_transition)
-            });
+            let (replaced, rest): (Vec<_>, Vec<_>) = gone
+                .into_iter()
+                .partition(|(g_first, _)| newer(*first, *in_transition, *g_first));
             gone = rest;
             if replaced.is_empty() {
                 continue;
@@ -299,6 +402,16 @@ impl ReplaceWatch {
                 replaced: replaced.into_iter().map(|(_, g)| g.name).collect(),
                 returned: returned_fns,
             });
+        }
+        // A patch gone with no cumulative patch to give it to waits while a newer patch's flag is awaited.
+        for (g_first, g) in gone {
+            let r = left.get(&g.name).copied().unwrap_or(round);
+            let awaited = next.iter().any(|(name, (first, in_transition, _))| {
+                self.unpaired.contains_key(name) && newer(*first, *in_transition, g_first)
+            });
+            if awaited && round - r < PAIR_ROUNDS {
+                self.waiting.push((g_first, g, r));
+            }
         }
         self.seen = next;
         out
@@ -979,6 +1092,89 @@ mod tests {
         let mut w = ReplaceWatch::default();
         w.update(std::slice::from_ref(&old1), 1);
         assert!(w.update(std::slice::from_ref(&old2), 2).is_empty());
+    }
+
+    /// The entry and return of `klp_enable_patch` on thread `tid`, as the eBPF probes report them.
+    fn enable(w: &mut ReplaceWatch, tid: u32, replace: Option<bool>, ret: i64) {
+        let klp = |ret: Option<i64>, replace: Option<bool>| crate::record::Record::Klp {
+            function: "klp_enable_patch".into(),
+            ts_ns: 1,
+            wall_ns: 1,
+            pid: tid,
+            tid,
+            comm: "insmod".into(),
+            target: None,
+            ret,
+            replace,
+            checks: None,
+        };
+        w.event(&klp(None, replace));
+        w.event(&klp(Some(ret), None));
+    }
+
+    #[test]
+    fn the_enable_probes_flag_stands_in_for_the_attribute() {
+        // Before Linux 6.11: no replace attribute, but the probe read the flag as k2 was enabled.
+        let k1 = patch_with("k1", None, false, &[("vmlinux", &["a,1", "b,1"])]);
+        let k2 = patch_with("k2", None, true, &[("vmlinux", &["b,1"])]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        enable(&mut w, 7, Some(true), 0);
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&k2), 2)),
+            vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
+        );
+        assert!(w.update(std::slice::from_ref(&k2), 3).is_empty());
+    }
+
+    #[test]
+    fn a_patch_gone_before_the_flag_arrives_waits_for_it() {
+        // The round reads sysfs after k2 replaced k1 but before the enable's return was read from the ring.
+        let k1 = patch_with("k1", None, false, &[("vmlinux", &["a,1"])]);
+        let k2 = patch_with("k2", None, false, &[("vmlinux", &["b,1"])]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        assert!(w.update(std::slice::from_ref(&k2), 2).is_empty());
+        enable(&mut w, 7, Some(true), 0);
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&k2), 3)),
+            vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
+        );
+        // With no flag at all the gone patch is given up after a few rounds, unreported.
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        for r in 2..2 + PAIR_ROUNDS + 2 {
+            assert!(w.update(std::slice::from_ref(&k2), r).is_empty());
+        }
+        assert!(w.waiting.is_empty() && w.unpaired.is_empty());
+        enable(&mut w, 7, Some(true), 0);
+        assert!(w.update(std::slice::from_ref(&k2), 20).is_empty());
+    }
+
+    #[test]
+    fn no_flag_from_a_failed_enable_or_an_ambiguous_pairing() {
+        let k1 = patch_with("k1", None, false, &[("vmlinux", &["a,1"])]);
+        let k2 = patch_with("k2", None, false, &[("vmlinux", &["b,1"])]);
+        let k3 = patch_with("k3", None, false, &[("vmlinux", &["c,1"])]);
+        // A cumulative patch whose enable failed, then a patch that is not cumulative: k1 was disabled, not replaced.
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        enable(&mut w, 7, Some(true), -16);
+        enable(&mut w, 8, Some(false), 0);
+        assert!(w.update(std::slice::from_ref(&k2), 2).is_empty());
+        // Two new patches, one cumulative and one not, in one round: which is which cannot be told.
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        enable(&mut w, 7, Some(true), 0);
+        enable(&mut w, 8, Some(false), 0);
+        for r in 2..10 {
+            assert!(w.update(&[k2.clone(), k3.clone()], r).is_empty());
+        }
+        // A flag the probe could not read gives none.
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        enable(&mut w, 7, None, 0);
+        assert!(w.update(std::slice::from_ref(&k2), 2).is_empty());
     }
 
     /// Build a sysfs tree from a capture (`capture.sh` format): `D <mode> <path>` for a directory and

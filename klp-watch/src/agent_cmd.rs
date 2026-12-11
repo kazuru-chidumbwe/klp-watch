@@ -312,11 +312,14 @@ struct Output {
     log: Option<JsonLog>,
     counters: Counters,
     delivery: Option<Delivery>,
+    /// Which patches a cumulative patch replaced; fed the enable probe's records as they pass.
+    replaced: ReplaceWatch,
 }
 
 impl Output {
     fn emit(&mut self, r: &Record) {
         self.counters.count(r);
+        self.replaced.event(r);
         let line = r.to_line();
         {
             let mut out = std::io::stdout().lock();
@@ -448,7 +451,6 @@ fn now_secs() -> u64 {
 }
 
 /// One status round: evaluate, raise or resolve alerts, refresh the textfile.
-#[allow(clippy::too_many_arguments)]
 fn status_round(
     o: &Options,
     out: &mut Output,
@@ -456,14 +458,13 @@ fn status_round(
     clock: &mut Clock,
     gate: &mut TextfileGate,
     scans: &mut PacedScan,
-    replaced: &mut ReplaceWatch,
     source: &str,
 ) {
     let now = now_secs();
     let patches = status::read_patches(Path::new(SYSFS));
     if let Ok(Some(list)) = &patches {
         // Patches a cumulative patch replaced since the last round, and the functions that returned to original code.
-        for r in replaced.update(list, wall_now()) {
+        for r in out.replaced.update(list, wall_now()) {
             out.emit(&r);
         }
         // With eBPF a new transition's age counts from the kernel's start of it, not from this round.
@@ -613,6 +614,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         log,
         counters: Counters::new(),
         delivery,
+        replaced: ReplaceWatch::default(),
     };
 
     let mut probes = Vec::new();
@@ -660,7 +662,6 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
     let mut gate = TextfileGate::default();
     // Task scans take at most 10% of one CPU, however many threads the host runs (PacedScan).
     let mut scans = PacedScan::new(10);
-    let mut replaced = ReplaceWatch::default();
     status_round(
         &o,
         &mut out,
@@ -668,7 +669,6 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         &mut clock,
         &mut gate,
         &mut scans,
-        &mut replaced,
         source,
     );
 
@@ -750,7 +750,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 if let Some(c) = verdicts.as_ref().and_then(super::Verdicts::read) {
                     out.counters.transitions.set_checks(c);
                 }
-                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, &mut scans, &mut replaced, source);
+                status_round(&o, &mut out, &mut alerts, &mut clock, &mut gate, &mut scans, source);
             }
         }
     }
@@ -777,7 +777,6 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         &mut clock,
         &mut gate,
         &mut scans,
-        &mut replaced,
         source,
     );
     out.emit(&Record::Stop {

@@ -267,12 +267,31 @@ fn probe_record(probe: &Probe, error: Option<String>) -> Record {
     }
 }
 
-/// The hold probes record why the kernel could not switch a task. They need the offset of the thread id in
-/// `struct task_struct`, read from the kernel's BTF. Without it, or when either probe does not attach (kernels
-/// before `klp_check_and_switch_task`, such as mainline 5.15), blocked tasks get a reason inferred from /proc.
 /// The maps the hold probes fill: the last verdict on each task held, and the count of every verdict.
 type HoldMaps = (HashMap<MapData, u32, HoldEntry>, Verdicts);
 
+/// Hand the probe on `klp_enable_patch` the offset of `replace` in `struct klp_patch`, read from the kernel's BTF.
+/// Without it the enable records carry no `replace` flag, and the agent tells a replacement only from sysfs (Linux
+/// 6.11 and later).
+fn set_replace_offset(ebpf: &mut Ebpf) -> anyhow::Result<()> {
+    let off = match btf::klp_patch_replace_offset(Path::new(VMLINUX_BTF)) {
+        Ok(o) => o,
+        Err(e) => {
+            warn!("no klp_patch.replace offset in {VMLINUX_BTF}: {e}");
+            return Ok(());
+        }
+    };
+    let mut offsets = Array::<_, u32>::try_from(
+        ebpf.map_mut("OFFSETS")
+            .ok_or_else(|| anyhow!("no OFFSETS map"))?,
+    )?;
+    offsets.set(offset::KLP_PATCH_REPLACE, off, 0)?;
+    Ok(())
+}
+
+/// The hold probes record why the kernel could not switch a task. They need the offset of the thread id in
+/// `struct task_struct`, read from the kernel's BTF. Without it, or when either probe does not attach (kernels
+/// before `klp_check_and_switch_task`, such as mainline 5.15), blocked tasks get a reason inferred from /proc.
 fn attach_hold_probes(
     ebpf: &mut Ebpf,
     out: &mut dyn FnMut(&Record),
@@ -339,6 +358,7 @@ impl Tracer {
     /// Load the eBPF object and attach every probe, passing one Probe record per probe to `out`.
     fn load(out: &mut dyn FnMut(&Record)) -> anyhow::Result<Self> {
         let mut ebpf = load_object()?;
+        set_replace_offset(&mut ebpf)?;
         for probe in PROBES.iter() {
             attach(&mut ebpf, probe, out)?;
         }

@@ -20,6 +20,9 @@ pub mod kind {
 pub enum Arg {
     /// Nothing.
     None,
+    /// The patch's `replace` flag: 1 for a cumulative patch, 0 for another, -1 when it could not be read
+    /// (`klp_enable_patch`, read at the offset user space puts in `OFFSETS`).
+    Replace,
     /// The target state of the transition: 1 patched, 0 unpatched (`klp_init_transition`).
     Target,
     /// The function's return value (a return probe).
@@ -62,7 +65,7 @@ pub const PROBES: [Probe; 9] = [
         "klp_enable_patch",
         "on_enable_patch",
         false,
-        Arg::None,
+        Arg::Replace,
     ),
     p(
         kind::ENABLE_PATCH_RET,
@@ -264,8 +267,10 @@ const _: () = {
 pub mod offset {
     /// Byte offset of `pid` (the thread id) in `struct task_struct`.
     pub const TASK_PID: u32 = 0;
-    /// Entries in the `OFFSETS` map.
-    pub const COUNT: u32 = 1;
+    /// Byte offset of `replace` in `struct klp_patch`.
+    pub const KLP_PATCH_REPLACE: u32 = 1;
+    /// Entries in the `OFFSETS` map. An entry left at 0 is not known (neither field is at the start).
+    pub const COUNT: u32 = 2;
 }
 
 #[cfg(feature = "user")]

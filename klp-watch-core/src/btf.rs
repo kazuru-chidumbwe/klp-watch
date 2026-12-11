@@ -164,6 +164,13 @@ pub fn task_pid_offset(vmlinux: &Path) -> Result<u32, String> {
     member_offset(&data, "task_struct", "pid")
 }
 
+/// The byte offset of `replace` (set for a cumulative patch, Linux 5.1 and later) in `struct klp_patch` of the running
+/// kernel.
+pub fn klp_patch_replace_offset(vmlinux: &Path) -> Result<u32, String> {
+    let data = fs::read(vmlinux).map_err(|e| format!("read {}: {e}", vmlinux.display()))?;
+    member_offset(&data, "klp_patch", "replace")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +349,10 @@ mod tests {
         if p.exists() {
             let off = task_pid_offset(p).unwrap();
             assert!(off > 0 && off < 16384, "{off}");
+            // struct klp_patch exists where the kernel has live patch support; `replace` follows at least the module and objects pointers.
+            if let Ok(off) = klp_patch_replace_offset(p) {
+                assert!((8..256).contains(&off), "{off}");
+            }
         }
     }
 }

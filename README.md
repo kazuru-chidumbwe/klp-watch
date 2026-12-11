@@ -291,9 +291,9 @@ released:
 | --- | --- | --- |
 | `start` | first line | `version`, `kernel`, `wall_ns` |
 | `probe` | once per probe | `function`, `program`, `on_return`, `attached`, `error` if it failed |
-| `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch`, `checks` for a step that closes a transition (the kernel's verdicts on tasks since klp-watch attached) |
+| `klp` | a probed function ran | `function`, `ts_ns`, `wall_ns`, `pid`, `tid`, `comm`; `target` for `klp_init_transition`, `ret` for the return of `klp_enable_patch`, `replace` for its entry (the patch is cumulative; absent when it could not be read), `checks` for a step that closes a transition (the kernel's verdicts on tasks since klp-watch attached) |
 | `transition` | a transition ended (right after the step that ended it) | `target`, `result`, `duration_ns`; with eBPF `passes` and `checks` (`switched`, `running`, `unreliable`, `sleeping`, `other`) during it |
-| `replaced` | agent only, Linux 6.11 and later: patches left sysfs while a newer cumulative patch was present | `patch`, `replaced`, `returned` (`<object>/<function>,<sympos>` returned to original code) |
+| `replaced` | agent only: patches left sysfs while a newer cumulative patch was present (with eBPF on any kernel with BTF; without it from Linux 6.11, which shows `replace` in sysfs) | `patch`, `replaced`, `returned` (`<object>/<function>,<sympos>` returned to original code) |
 | `sysfs` | a patch under `/sys/kernel/livepatch` appeared, changed or went away | `patch`, `present`, `enabled`, `transition` |
 | `blocked` | the tasks holding up a transition changed, or the kernel's reason arrived for one | `patch`, `target`, `transition_ms`, `tasks` (`pid`, `tid`, `comm`, `patch_state`, `wchan`, `stack`, `run_state`, `hold`) |
 | `trampoline` | a patch changed state while tasks slept under a BPF trampoline (stacks are read at the change; where `/proc/kallsyms` lists BPF symbols, only when it lists a trampoline) | `patches`, `effect` (`stall` or `hidden-caller`, when known for this kernel), `tasks` (`pid`, `tid`, `comm`, `traced`, `stack`) |

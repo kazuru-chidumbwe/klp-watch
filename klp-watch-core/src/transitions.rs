@@ -457,6 +457,7 @@ mod tests {
             comm: "x".into(),
             target: target.map(String::from),
             ret: None,
+            replace: None,
             checks: None,
         }
     }
