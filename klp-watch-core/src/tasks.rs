@@ -208,7 +208,7 @@ pub fn explain(tasks: &mut [Task], patch: &str, patched: &[String]) {
 /// carries a stack only when stacks were asked for. A stack that cannot be read leaves the wait channel to decide.
 pub fn explain_from_proc(proc_root: &Path, tasks: &mut [Task], patch: &str, patched: &[String]) {
     for t in tasks.iter_mut().filter(|t| t.hold.is_none()) {
-        let read = t.stack.is_none().then(|| {
+        let read = (t.stack.is_none() && t.run_state != "R").then(|| {
             read_stack(
                 &proc_root
                     .join(t.pid.to_string())
@@ -257,6 +257,18 @@ fn read_trim(p: &Path) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
+/// The stack of the thread in `dir` (/proc/<pid>/task/<tid>), unless the thread is running. Reading a running
+/// task's stack while it is inside a function with a return probe trips a kernel warning on Linux 5.17 to 6.x
+/// (`rethook_find_ret_addr`), and a host with `panic_on_warn` set panics; the unwind of a running task is not
+/// reliable anyway. The state is read just before the stack, so a task that starts running between the two reads
+/// can still be read.
+fn read_stack_unless_running(dir: &Path) -> Option<Vec<String>> {
+    if fs::read_to_string(dir.join("stat")).is_ok_and(|s| stat_state(&s) == "R") {
+        return None;
+    }
+    read_stack(&dir.join("stack"))
+}
+
 fn read_stack(p: &Path) -> Option<Vec<String>> {
     let text = fs::read_to_string(p).ok()?;
     // Lines look like "[<0>] do_nanosleep+0x6c/0x140"; keep the symbol part.
@@ -290,7 +302,7 @@ pub fn scan(proc_root: &Path, with_stack: bool) -> Vec<Task> {
                 patch_state: state,
                 wchan: read_trim(&t.join("wchan")).unwrap_or_else(|| "0".to_string()),
                 stack: if with_stack {
-                    read_stack(&t.join("stack"))
+                    read_stack_unless_running(&t)
                 } else {
                     None
                 },
@@ -398,7 +410,7 @@ pub fn trampoline_tasks(proc_root: &Path) -> Vec<TrampolineTask> {
         let task_dir = proc_root.join(pid.to_string()).join("task");
         for tid in numeric_dirs(&task_dir) {
             let t = task_dir.join(tid.to_string());
-            let Some(stack) = read_stack(&t.join("stack")) else {
+            let Some(stack) = read_stack_unless_running(&t) else {
                 continue;
             };
             if let Some(traced) = trampoline_traced(&stack) {
@@ -1261,6 +1273,23 @@ mod tests {
         assert_eq!(PatchNow::of(Some(("0", "0"))), PatchNow::Idle);
         assert_eq!(PatchNow::of(Some(("", ""))), PatchNow::Idle);
         assert_eq!(PatchNow::of(None), PatchNow::Idle);
+    }
+
+    #[test]
+    fn a_running_thread_has_no_stack_read() {
+        let d = sample_proc();
+        let w = d.path().join("300/task/301");
+        fs::write(w.join("stat"), "301 (app-worker) R 1 300 300 0").unwrap();
+        fs::write(w.join("stack"), UNDER_JMP).unwrap();
+        let tasks = scan(d.path(), true);
+        let t = tasks.iter().find(|t| t.tid == 301).unwrap();
+        assert_eq!(t.run_state, "R");
+        assert!(t.stack.is_none());
+        assert!(tasks.iter().find(|t| t.tid == 200).unwrap().stack.is_some());
+        assert!(trampoline_tasks(d.path()).iter().all(|t| t.tid != 301));
+        // Sleeping again, it is read.
+        fs::write(w.join("stat"), "301 (app-worker) S 1 300 300 0").unwrap();
+        assert!(trampoline_tasks(d.path()).iter().any(|t| t.tid == 301));
     }
 
     #[test]

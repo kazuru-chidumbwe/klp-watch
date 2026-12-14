@@ -30,6 +30,12 @@
   `replace -`, leaves out the stack order and exports no `klp_watch_patch_replace` series, whose help text now
   says so; a test covers the layout. Without the member in BTF the agent warns at start and the `klp` record of an
   enable carries `replace` -1, so no `replaced` record is written on such a kernel.
+- The stack of a running task is no longer read (`--stacks`, the BPF trampoline check and the stack read for an
+  inferred reason). On Linux 5.17 to 6.x, reading a running task's stack while it is inside a function with a
+  return probe trips a kernel warning in `rethook_find_ret_addr`, which taints the kernel and panics a host with
+  `panic_on_warn` set; the agent's own return probes made this happen during a transition (the loader inside
+  `klp_enable_patch`). The scheduler state is read just before the stack, so a task that starts running between
+  the two reads can still be read. Also in 0.4.2 and earlier releases that read stacks.
 - Known limit: when a held transition completes and its reverse starts at once, a scan of the tasks that falls
   within the first tens of milliseconds of the reverse can list tasks under the old target (`blocked`), because
   sysfs still reads `enabled 1 transition 1`. Also in 0.4.2.
