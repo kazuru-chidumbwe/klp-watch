@@ -90,7 +90,7 @@
       "id": 4,
       "type": "table",
       "title": "Live patches",
-      "description": "Every patch under /sys/kernel/livepatch per host. Replace is absent before Linux 6.11.",
+      "description": "Every patch under /sys/kernel/livepatch per host. Replace is absent where the kernel has no replace attribute.",
       "gridPos": { "x": 0, "y": 5, "w": 16, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${datasource}" },
       "targets": [

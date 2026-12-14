@@ -817,7 +817,7 @@ impl Report {
         );
         family(
             "klp_watch_patch_replace",
-            "1 for a cumulative (replace) patch; absent before Linux 6.11.",
+            "1 for a cumulative (replace) patch; absent where the kernel has no replace attribute.",
             per_patch(&|p| p.replace.map(|v| b(v).to_string())),
         );
         let objects = self
@@ -1349,6 +1349,28 @@ mod tests {
         from_capture(d.path(), RESOLUTE_B);
         let patches = read_patches(d.path()).unwrap().unwrap();
         assert!(patches.iter().all(|p| p.stack_order.is_some()));
+    }
+
+    #[test]
+    fn kernel_without_replace_or_stack_order() {
+        // The livepatching tree for 7.5 removes both attributes (b2cd7c8ee5dc, b7f86f8909b3).
+        let capture: String = RESOLUTE_B
+            .lines()
+            .filter(|l| !l.contains("/replace ") && !l.contains("/stack_order "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let d = tempfile::tempdir().unwrap();
+        from_capture(d.path(), &capture);
+        let patches = read_patches(d.path()).unwrap().unwrap();
+        assert!(!patches.is_empty());
+        assert!(
+            patches
+                .iter()
+                .all(|p| p.replace.is_none() && p.stack_order.is_none())
+        );
+        let r = evaluate(inputs(Ok(Some(patches)), vec![]));
+        assert!(r.text().contains(", replace -\n"), "{}", r.text());
+        assert!(!r.prometheus().contains("klp_watch_patch_replace{"));
     }
 
     #[test]

@@ -25,6 +25,14 @@
   hold probe splits the stack check's switches by whether the task was the one running. They need the hold probes
   and the offset of `task_struct.patch_state` from BTF. A forcing thread that is itself still to be switched counts
   as `exit`, not `forced`.
+- The livepatching tree for Linux 7.5 removes the `replace` and `stack_order` sysfs attributes and the
+  `replace` member of `struct klp_patch`. Both attributes were already read as optional: `status` prints
+  `replace -`, leaves out the stack order and exports no `klp_watch_patch_replace` series, whose help text now
+  says so; a test covers the layout. Without the member in BTF the agent warns at start and the `klp` record of an
+  enable carries `replace` -1, so no `replaced` record is written on such a kernel.
+- Known limit: when a held transition completes and its reverse starts at once, a scan of the tasks that falls
+  within the first tens of milliseconds of the reverse can list tasks under the old target (`blocked`), because
+  sysfs still reads `enabled 1 transition 1`. Also in 0.4.2.
 
 ## 0.4.2 (2026-12-16)
 
