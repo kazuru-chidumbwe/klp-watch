@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 (2026-12-17)
 
 - New record `transition`: one line for each transition that ends, after the step that ended it, with its target,
   result and duration; with eBPF also `passes`, the calls of `klp_try_complete_transition` while it ran, and `checks`,
