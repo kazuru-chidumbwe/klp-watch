@@ -3,8 +3,9 @@
 
 use aya_ebpf::{
     helpers::{
-        bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_get_current_task, bpf_ktime_get_ns,
-        bpf_probe_read_kernel, bpf_probe_read_kernel_str_bytes,
+        bpf_get_current_comm, bpf_get_current_pid_tgid, bpf_get_current_task,
+        bpf_get_smp_processor_id, bpf_ktime_get_ns, bpf_probe_read_kernel,
+        bpf_probe_read_kernel_str_bytes,
     },
     macros::{kprobe, kretprobe, map},
     maps::{Array, LruHashMap, PerCpuArray, RingBuf},
@@ -213,9 +214,21 @@ pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
     0
 }
 
-/// The task and its `patch_state` at the entry of `klp_update_patch_state`, by the caller's thread id.
+/// The task and its `patch_state` at the entry of `klp_update_patch_state`, by [`update_key`].
 #[map]
 static UPDATES: LruHashMap<u32, [u64; 2]> = LruHashMap::with_max_entries(UPDATES_MAX, 0);
+
+/// The caller's thread id, or for an idle task the CPU with the top bit set: every CPU's idle task has thread id 0,
+/// and two leaving idle at once would share one entry. The idle loop calls with preemption off, so entry and return
+/// run on one CPU; a thread id never has the top bit set (PID_MAX_LIMIT is 2^22).
+#[inline(always)]
+fn update_key() -> u32 {
+    match bpf_get_current_pid_tgid() as u32 {
+        // SAFETY: the helper takes no arguments and only reads the CPU number.
+        0 => 0x8000_0000 | unsafe { bpf_get_smp_processor_id() },
+        tid => tid,
+    }
+}
 
 #[inline(always)]
 fn patch_state(task: u64) -> Option<i32> {
@@ -234,20 +247,19 @@ pub fn on_update_patch_state(ctx: ProbeContext) -> u32 {
         return 0;
     };
     if let Some(state) = patch_state(task) {
-        let tid = bpf_get_current_pid_tgid() as u32;
-        let _ = UPDATES.insert(&tid, &[task, state as u32 as u64], 0);
+        let _ = UPDATES.insert(&update_key(), &[task, state as u32 as u64], 0);
     }
     0
 }
 
 #[kretprobe]
 pub fn on_update_patch_state_ret(_ctx: RetProbeContext) -> u32 {
-    let tid = bpf_get_current_pid_tgid() as u32;
-    // SAFETY: the value is copied out at once and the entry removed; only this thread writes its own key.
-    let Some([task, before]) = (unsafe { UPDATES.get(&tid) }).copied() else {
+    let key = update_key();
+    // SAFETY: the value is copied out at once and the entry removed; only this thread (or CPU) writes its own key.
+    let Some([task, before]) = (unsafe { UPDATES.get(&key) }).copied() else {
         return 0;
     };
-    let _ = UPDATES.remove(&tid);
+    let _ = UPDATES.remove(&key);
     if let Some(after) = patch_state(task)
         && after as u32 as u64 != before
     {

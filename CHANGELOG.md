@@ -27,7 +27,8 @@
   `klp_update_patch_state` read a task's patch state before and after the call and count only real switches; the
   hold probe splits the stack check's switches by whether the task was the one running. They need the hold probes
   and the offset of `task_struct.patch_state` from BTF. A forcing thread that is itself still to be switched counts
-  as `exit`, not `forced`.
+  as `exit`, not `forced`. The idle tasks, which share thread id 0, are told apart by CPU, so two CPUs leaving idle
+  at once do not count a `forced` switch.
 - The livepatching tree for Linux 7.5 removes the `replace` and `stack_order` sysfs attributes and the
   `replace` member of `struct klp_patch`. Both attributes were already read as optional: `status` prints
   `replace -`, leaves out the stack order and exports no `klp_watch_patch_replace` series, whose help text now
