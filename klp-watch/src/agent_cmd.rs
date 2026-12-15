@@ -791,24 +791,31 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     /// A fake sendmail in its own directory: reads the message, writes its pid to `pid`, then runs `tail`.
     fn fake_sendmail(name: &str, tail: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("klpw-mail-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("sendmail.sh");
         let script = dir.join("sendmail");
         std::fs::write(
-            &script,
+            &src,
             format!(
                 "#!/bin/sh\necho $$ > {}\ncat > /dev/null\n{tail}\n",
                 dir.join("pid").display()
             ),
         )
         .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A child process writes the script: had this process held it open, a test thread forking meanwhile would
+        // keep it open for writing until its exec, and running the script would fail with ETXTBSY.
+        let st = std::process::Command::new("install")
+            .args(["-m", "0755"])
+            .arg(&src)
+            .arg(&script)
+            .status()
+            .unwrap();
+        assert!(st.success(), "install {}: {st}", script.display());
         (dir, script)
     }
 
