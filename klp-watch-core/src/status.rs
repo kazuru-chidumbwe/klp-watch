@@ -239,6 +239,26 @@ pub fn returned(old: &Patch, new: &Patch) -> Vec<String> {
     out
 }
 
+/// The state of a patch seen before as `old` and now as `new`. The kernel removes a freed patch's object directories
+/// before its own, so a round that reads in between finds it with fewer functions: keep those of the round before.
+/// A patch in transition may lose functions for good (a cumulative patch's no-ops, discarded when it ends).
+fn settled(old: &Patch, new: &Patch) -> Patch {
+    let entries = |p: &Patch| {
+        p.objects
+            .iter()
+            .map(|o| o.function_entries.len())
+            .sum::<usize>()
+    };
+    if old.transition != Some(true) && entries(new) < entries(old) {
+        Patch {
+            objects: old.objects.clone(),
+            ..new.clone()
+        }
+    } else {
+        new.clone()
+    }
+}
+
 /// The patches the agent saw in earlier status rounds, to tell which ones a cumulative patch replaced.
 ///
 /// The kernel removes a replaced patch from sysfs once the cumulative patch's transition completes. A patch that
@@ -346,16 +366,16 @@ impl ReplaceWatch {
         let round = self.round;
         let mut next = BTreeMap::new();
         for p in now {
-            let (first, in_transition) = match self.seen.get(&p.name) {
-                Some((first, t, _)) => (*first, *t),
+            let (first, in_transition, p) = match self.seen.get(&p.name) {
+                Some((first, t, old)) => (*first, *t, settled(old, p)),
                 None => {
                     if p.replace.is_none() {
                         self.unpaired.insert(p.name.clone(), round);
                     }
-                    (round, p.transition == Some(true))
+                    (round, p.transition == Some(true), p.clone())
                 }
             };
-            next.insert(p.name.clone(), (first, in_transition, p.clone()));
+            next.insert(p.name.clone(), (first, in_transition, p));
         }
         self.pair(now);
         let mut gone: Vec<(u64, Patch)> = self
@@ -384,11 +404,19 @@ impl ReplaceWatch {
             first > g_first || (first == g_first && in_transition)
         };
         let mut out = Vec::new();
+        let mut held = Vec::new();
         for (first, in_transition, p) in cumulative {
             let (replaced, rest): (Vec<_>, Vec<_>) = gone
                 .into_iter()
                 .partition(|(g_first, _)| newer(*first, *in_transition, *g_first));
             gone = rest;
+            // The replaced patches leave sysfs only after this patch's transition ends: a round that read it still
+            // in transition and them gone read it before that, with the no-op functions the kernel then discards.
+            // Those wait one round; a patch still in transition then is reported as it is.
+            let (wait, replaced): (Vec<_>, Vec<_>) = replaced.into_iter().partition(|(_, g)| {
+                p.transition == Some(true) && left.get(&g.name) == Some(&round)
+            });
+            held.extend(wait);
             if replaced.is_empty() {
                 continue;
             }
@@ -410,6 +438,12 @@ impl ReplaceWatch {
                 self.unpaired.contains_key(name) && newer(*first, *in_transition, g_first)
             });
             if awaited && round - r < PAIR_ROUNDS {
+                self.waiting.push((g_first, g, r));
+            }
+        }
+        for (g_first, g) in held {
+            let r = left.get(&g.name).copied().unwrap_or(round);
+            if round - r < PAIR_ROUNDS {
                 self.waiting.push((g_first, g, r));
             }
         }
@@ -1055,13 +1089,14 @@ mod tests {
         let c2 = patch_with("c2", Some(true), true, &[("vmlinux", &["b,1"])]);
         let mut w = ReplaceWatch::default();
         assert!(w.update(std::slice::from_ref(&c1), 1).is_empty());
-        // c2 loads and completes between two rounds: c1 is gone, c2 is newer.
+        // c1 is gone and c2 is newer. c2 still reads in transition, so the record waits a round.
+        assert!(w.update(std::slice::from_ref(&c2), 2).is_empty());
         assert_eq!(
-            replaced_records(w.update(std::slice::from_ref(&c2), 2)),
+            replaced_records(w.update(std::slice::from_ref(&c2), 3)),
             vec![("c2".into(), vec!["c1".into()], vec!["vmlinux/a,1".into()])]
         );
         // Reported once.
-        assert!(w.update(std::slice::from_ref(&c2), 3).is_empty());
+        assert!(w.update(std::slice::from_ref(&c2), 4).is_empty());
     }
 
     #[test]
@@ -1071,8 +1106,9 @@ mod tests {
         let c2 = patch_with("c2", Some(true), true, &[("vmlinux", &["a,1"])]);
         let mut w = ReplaceWatch::default();
         assert!(w.update(&[c1.clone(), c2.clone()], 1).is_empty());
+        assert!(w.update(std::slice::from_ref(&c2), 2).is_empty());
         assert_eq!(
-            replaced_records(w.update(std::slice::from_ref(&c2), 2)),
+            replaced_records(w.update(std::slice::from_ref(&c2), 3)),
             vec![("c2".into(), vec!["c1".into()], vec![])]
         );
     }
@@ -1120,11 +1156,12 @@ mod tests {
         let mut w = ReplaceWatch::default();
         w.update(std::slice::from_ref(&k1), 1);
         enable(&mut w, 7, Some(true), 0);
+        assert!(w.update(std::slice::from_ref(&k2), 2).is_empty());
         assert_eq!(
-            replaced_records(w.update(std::slice::from_ref(&k2), 2)),
+            replaced_records(w.update(std::slice::from_ref(&k2), 3)),
             vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
         );
-        assert!(w.update(std::slice::from_ref(&k2), 3).is_empty());
+        assert!(w.update(std::slice::from_ref(&k2), 4).is_empty());
     }
 
     #[test]
@@ -1149,6 +1186,37 @@ mod tests {
         assert!(w.waiting.is_empty() && w.unpaired.is_empty());
         enable(&mut w, 7, Some(true), 0);
         assert!(w.update(std::slice::from_ref(&k2), 20).is_empty());
+    }
+
+    #[test]
+    fn a_round_inside_the_kernels_teardown_keeps_the_returned_functions() {
+        let k1 = patch_with("k1", Some(false), false, &[("vmlinux", &["a,1"])]);
+        let k2 = patch_with("k2", Some(true), false, &[("vmlinux", &["b,1"])]);
+        // k1's object directories are gone, its own directory not yet (klp_free_patch_start, then the free work).
+        let k1_freed = patch_with("k1", Some(false), false, &[]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        assert!(w.update(&[k1_freed, k2.clone()], 2).is_empty());
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&k2), 3)),
+            vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
+        );
+    }
+
+    #[test]
+    fn a_round_that_read_the_cumulative_patch_in_transition_waits_for_it_to_end() {
+        // One round read k2 in transition, with a no-op for k1's function, and then found k1 already gone.
+        let k1 = patch_with("k1", Some(false), false, &[("vmlinux", &["a,1"])]);
+        let k2_nops = patch_with("k2", Some(true), true, &[("vmlinux", &["a,1", "b,1"])]);
+        let k2 = patch_with("k2", Some(true), false, &[("vmlinux", &["b,1"])]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        assert!(w.update(std::slice::from_ref(&k2_nops), 2).is_empty());
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&k2), 3)),
+            vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
+        );
+        assert!(w.update(std::slice::from_ref(&k2), 4).is_empty());
     }
 
     #[test]

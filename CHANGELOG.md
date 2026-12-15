@@ -17,6 +17,9 @@
   replaced and the functions they changed that it does not, which the replacement returned to their original code.
   With eBPF this works on any kernel with BTF: the probe on `klp_enable_patch` reads the patch's `replace` flag,
   which its `klp` record now carries (`replace`). Without eBPF it needs the sysfs `replace` attribute (Linux 6.11).
+  A round that reads sysfs while the kernel frees a replaced patch, or that reads the cumulative patch still in
+  transition with the replaced patches already gone, does not set the returned functions: the patch keeps its
+  functions from the round before, and the record waits one round.
 - How each task was switched: `checks` in the `transition` record and in the records of closing steps gains
   `switches`, with `check` (the kernel's stack check in a pass over the tasks), `self` (the stack check on the task
   itself, from the scheduler, Linux 6.4 and later), `exit` (no stack check, as the task left the kernel or went

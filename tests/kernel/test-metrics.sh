@@ -109,7 +109,8 @@ for t in ts:
 if got != want:
     sys.exit(f"lines: transition lines {got} != histogram counts {want}")
 if mode == "ebpf":
-    if any("passes" not in t or t["passes"] < 1 for t in ts):
+    # The pre-patch callback error cancels its transition before the first pass.
+    if any("passes" not in t or t["passes"] < (t["result"] != "cancelled") for t in ts):
         sys.exit(f"passes: a transition with no pass: {ts}")
     held = [t for t in ts if t["result"] == "reversed"]
     if len(held) != 1 or held[0]["passes"] < 2:
