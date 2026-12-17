@@ -27,6 +27,9 @@ pub enum Arg {
     Target,
     /// The function's return value (a return probe).
     Return,
+    /// The key under which the step copied the verdict and switch counts into `CLOSES` (its bpf_ktime_get_ns), so
+    /// a transition carries the counts as they stood when it closed, however late user space reads the step.
+    Close,
 }
 
 /// One probed kernel function.
@@ -100,7 +103,7 @@ pub const PROBES: [Probe; 9] = [
         "klp_complete_transition",
         "on_complete_transition",
         false,
-        Arg::None,
+        Arg::Close,
     ),
     p(
         kind::FORCE_TRANSITION,
@@ -114,14 +117,14 @@ pub const PROBES: [Probe; 9] = [
         "klp_reverse_transition",
         "on_reverse_transition",
         false,
-        Arg::None,
+        Arg::Close,
     ),
     p(
         kind::CANCEL_TRANSITION,
         "klp_cancel_transition",
         "on_cancel_transition",
         false,
-        Arg::None,
+        Arg::Close,
     ),
 ];
 
@@ -214,7 +217,7 @@ pub const SWITCH_PROBES: [Probe; 2] = [
     ),
 ];
 
-/// How a task was switched, as indexes into the `SWITCHES` map, which counts per CPU.
+/// How a task was switched, as indexes into the `SWITCHES` map, which counts over all CPUs.
 pub mod switch {
     /// The stack check, from a pass over the tasks (`klp_check_and_switch_task` on a task other than the caller).
     pub const CHECK: u32 = 0;
@@ -281,6 +284,13 @@ pub mod verdict {
     /// Entries in the `VERDICTS` map.
     pub const COUNT: u32 = 5;
 }
+
+/// Entries of a `CLOSES` value: the `VERDICTS` counts, then the `SWITCHES` counts, as they stood at a closing step.
+pub const CLOSE_COUNTS: usize = verdict::COUNT as usize + switch::COUNT as usize;
+
+/// Closing steps whose counts the `CLOSES` map keeps until user space takes them. User space takes each as it drains
+/// the step, so only a backlog of this many closes in the ring buffer would lose one (its counts are then unknown).
+pub const CLOSES_MAX: u32 = 64;
 
 /// The `VERDICTS` index for a return value of `klp_check_and_switch_task`.
 pub const fn verdict_index(ret: i32) -> u32 {

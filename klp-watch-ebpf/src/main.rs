@@ -12,8 +12,8 @@ use aya_ebpf::{
     programs::{ProbeContext, RetProbeContext},
 };
 use klp_watch_common::{
-    DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry, UPDATES_MAX, kind,
-    offset, switch, verdict, verdict_index,
+    CLOSE_COUNTS, CLOSES_MAX, DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry,
+    UPDATES_MAX, kind, offset, switch, verdict, verdict_index,
 };
 
 #[map]
@@ -95,7 +95,7 @@ pub fn on_try_complete_transition(_ctx: ProbeContext) -> u32 {
 
 #[kprobe]
 pub fn on_complete_transition(_ctx: ProbeContext) -> u32 {
-    emit(kind::COMPLETE_TRANSITION, 0)
+    close(kind::COMPLETE_TRANSITION)
 }
 
 #[kprobe]
@@ -105,12 +105,33 @@ pub fn on_force_transition(_ctx: ProbeContext) -> u32 {
 
 #[kprobe]
 pub fn on_reverse_transition(_ctx: ProbeContext) -> u32 {
-    emit(kind::REVERSE_TRANSITION, 0)
+    close(kind::REVERSE_TRANSITION)
 }
 
 #[kprobe]
 pub fn on_cancel_transition(_ctx: ProbeContext) -> u32 {
-    emit(kind::CANCEL_TRANSITION, 0)
+    close(kind::CANCEL_TRANSITION)
+}
+
+/// The counts at each closing step, by the key the step sends in its event (klp_watch_common::Arg::Close).
+#[map]
+static CLOSES: LruHashMap<u64, [u64; CLOSE_COUNTS]> = LruHashMap::with_max_entries(CLOSES_MAX, 0);
+
+/// A step that closes a transition: copy the counts as they stand now, so the transition gets its own counts even
+/// when the next one has run before user space reads this step.
+#[inline(always)]
+fn close(kind: u32) -> u32 {
+    let mut counts = [0u64; CLOSE_COUNTS];
+    for i in 0..verdict::COUNT {
+        counts[i as usize] = VERDICTS.get(i).copied().unwrap_or(0);
+    }
+    for i in 0..switch::COUNT {
+        counts[(verdict::COUNT + i) as usize] = SWITCHES.get(i).copied().unwrap_or(0);
+    }
+    #[allow(unused_unsafe)]
+    let key = unsafe { bpf_ktime_get_ns() };
+    let _ = CLOSES.insert(&key, &counts, 0);
+    emit(kind, key as i64)
 }
 
 /// The kernel's last verdict on each task it could not switch, by thread id (klp_watch_common::HOLD_PROBES).
@@ -128,20 +149,29 @@ static OFFSETS: Array<u32> = Array::with_max_entries(offset::COUNT, 0);
 #[map]
 static PENDING: PerCpuArray<[u64; 2]> = PerCpuArray::with_max_entries(1, 0);
 
-/// Every return of `klp_check_and_switch_task` by its value, per CPU (klp_watch_common::verdict).
+/// Every return of `klp_check_and_switch_task` by its value, over all CPUs (klp_watch_common::verdict). One count
+/// shared by every CPU, not one per CPU, so a closing step can copy the totals in the kernel (`close`).
 #[map]
-static VERDICTS: PerCpuArray<u64> = PerCpuArray::with_max_entries(verdict::COUNT, 0);
+static VERDICTS: Array<u64> = Array::with_max_entries(verdict::COUNT, 0);
 
-/// How tasks were switched, per CPU (klp_watch_common::switch).
+/// How tasks were switched, over all CPUs (klp_watch_common::switch).
 #[map]
-static SWITCHES: PerCpuArray<u64> = PerCpuArray::with_max_entries(switch::COUNT, 0);
+static SWITCHES: Array<u64> = Array::with_max_entries(switch::COUNT, 0);
+
+/// Add one to a shared count. The result is not used, so the add is the plain atomic add every kernel's verifier
+/// accepts, not the fetching one (Linux 5.12 and later).
+#[inline(always)]
+fn add_one(count: *mut u64) {
+    // SAFETY: the pointer is a value of an array map, which lives as long as the program; the add is atomic, so
+    // CPUs adding at once lose nothing.
+    unsafe { core::sync::atomic::AtomicU64::from_ptr(count) }
+        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
 
 #[inline(always)]
 fn count_switch(route: u32) {
     if let Some(count) = SWITCHES.get_ptr_mut(route) {
-        // SAFETY: a per-CPU slot is only written by programs running on this CPU, and none of them is interrupted by
-        // another (kprobe programs do not nest on one CPU).
-        unsafe { *count += 1 };
+        add_one(count);
     }
 }
 
@@ -167,8 +197,7 @@ pub fn on_check_and_switch_task(ctx: ProbeContext) -> u32 {
 pub fn on_check_and_switch_task_ret(ctx: RetProbeContext) -> u32 {
     let ret = ctx.ret::<u64>() as i32;
     if let Some(count) = VERDICTS.get_ptr_mut(verdict_index(ret)) {
-        // SAFETY: a per-CPU slot is only written by programs running on this CPU, and the calls do not nest (PENDING).
-        unsafe { *count += 1 };
+        add_one(count);
     }
     let Some(slot) = PENDING.get_ptr_mut(0) else {
         return 0;

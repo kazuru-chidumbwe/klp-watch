@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 (2026-12-18)
+
+- Transition counts: each `transition` record now carries the verdict and switch counts as they stood when that
+  transition closed. The eBPF program copies them at the closing step (`klp_complete_transition`,
+  `klp_reverse_transition`, `klp_cancel_transition`) into a small map keyed by the step, and user space reads that
+  copy. Before, user space read the running totals when it drained the step, so when a second transition closed
+  before the agent drained the first, the first got both transitions' counts and the second none (seen on mainline
+  7.3.9 and Debian 13's 6.12.122 in the kernel suite's test-metrics). The counts are now shared by all CPUs and added
+  atomically instead of one set per CPU; a close whose copy is gone reports no counts rather than another's.
 
 - Kernel tests: the oracle also reads the two stack verdicts in the form mainline kernels before 5.16 print
   them, from `klp_check_stack` ("has an unreliable stack", "is sleeping on function"), so the hold checks can judge

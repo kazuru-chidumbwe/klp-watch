@@ -45,7 +45,7 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replace: Option<bool>,
         /// Steps that close a transition only (`takes_checks`): every verdict of `klp_check_and_switch_task`
-        /// since klp-watch attached, read when the step was read from the ring buffer. Absent without the hold
+        /// since klp-watch attached, as the kernel copied them at the step (`Arg::Close`). Absent without the hold
         /// probes or when the read failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         checks: Option<Checks>,
@@ -467,6 +467,13 @@ mod tests {
                 kind::CANCEL_TRANSITION
             ]
         );
+        // They are the steps whose probe copies the counts in the kernel and sends the key.
+        let close: Vec<u32> = PROBES
+            .iter()
+            .filter(|p| p.arg == Arg::Close)
+            .map(|p| p.kind)
+            .collect();
+        assert_eq!(close, with);
         // A record without them prints no checks field.
         let v = parse(&from_event(&event(kind::COMPLETE_TRANSITION, 0, "x"), 0).to_line());
         assert!(v.get("checks").is_none());

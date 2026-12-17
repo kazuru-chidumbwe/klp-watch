@@ -9,7 +9,8 @@ use aya::{
     programs::KProbe,
 };
 use klp_watch_common::{
-    DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, offset, switch, verdict,
+    CLOSE_COUNTS, DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, offset, switch,
+    verdict,
 };
 use klp_watch_core::{
     agent::DropCount,
@@ -180,7 +181,7 @@ fn check_sysfs(last: &mut Snapshot, tramp: &mut TrampolineCheck, out: &mut dyn F
 }
 
 /// Pass every event waiting in the ring buffer to `out`. A step that closes a transition carries the verdict counts
-/// read as it is passed on (`record::takes_checks`), when `verdicts` is there.
+/// the kernel copied at that step (`record::takes_checks`, `Arg::Close`), when `verdicts` is there.
 fn drain(
     ring: &mut RingBuf<MapData>,
     verdicts: Option<&Verdicts>,
@@ -198,7 +199,7 @@ fn drain(
                 if record::takes_checks(ev.kind)
                     && let Record::Klp { checks, .. } = &mut r
                 {
-                    *checks = verdicts.and_then(Verdicts::read);
+                    *checks = verdicts.and_then(|v| v.at_close(ev.arg as u64));
                 }
                 out(&r);
             }
@@ -207,16 +208,20 @@ fn drain(
     }
 }
 
-/// The `VERDICTS` map: every return of `klp_check_and_switch_task` by its value, per CPU; and the `SWITCHES` map,
-/// how tasks were switched, where the switch probes are attached.
-struct Verdicts(PerCpuArray<MapData, u64>, Option<PerCpuArray<MapData, u64>>);
+/// The `VERDICTS` map: every return of `klp_check_and_switch_task` by its value; the `SWITCHES` map, how tasks were
+/// switched, where the switch probes are attached; and `CLOSES`, both as they stood at each closing step.
+struct Verdicts(
+    Array<MapData, u64>,
+    Option<Array<MapData, u64>>,
+    HashMap<MapData, u64, [u64; CLOSE_COUNTS]>,
+);
 
-/// Each entry of a per-CPU counter map summed over the CPUs; None when any read fails.
-fn sum_counts<const N: usize>(map: &PerCpuArray<MapData, u64>, name: &str) -> Option<[u64; N]> {
+/// Each entry of a counter map; None when any read fails.
+fn read_counts<const N: usize>(map: &Array<MapData, u64>, name: &str) -> Option<[u64; N]> {
     let mut c = [0u64; N];
     for (i, slot) in c.iter_mut().enumerate() {
         match map.get(&(i as u32), 0) {
-            Ok(v) => *slot = v.iter().sum(),
+            Ok(v) => *slot = v,
             Err(e) => {
                 warn!("read {name} failed: {e}");
                 return None;
@@ -227,18 +232,31 @@ fn sum_counts<const N: usize>(map: &PerCpuArray<MapData, u64>, name: &str) -> Op
 }
 
 impl Verdicts {
-    /// The counts summed over the CPUs; None when any read of `VERDICTS` fails. A failed read of `SWITCHES` leaves
-    /// the switches out.
+    /// The counts now; None when any read of `VERDICTS` fails. A failed read of `SWITCHES` leaves the switches out.
     fn read(&self) -> Option<Checks> {
-        let c = sum_counts::<{ verdict::COUNT as usize }>(&self.0, "VERDICTS")?;
+        let c = read_counts::<{ verdict::COUNT as usize }>(&self.0, "VERDICTS")?;
         let switches = self
             .1
             .as_ref()
-            .and_then(|m| sum_counts::<{ switch::COUNT as usize }>(m, "SWITCHES"))
+            .and_then(|m| read_counts::<{ switch::COUNT as usize }>(m, "SWITCHES"))
             .map(Switches::from_counts);
         Some(Checks {
             switches,
             ..Checks::from_counts(c)
+        })
+    }
+
+    /// The counts the kernel copied at the closing step with this key (`CLOSES`, which drops the oldest when full);
+    /// None when the copy is not there, so a transition never gets another's counts.
+    fn at_close(&self, key: u64) -> Option<Checks> {
+        let c = self.2.get(&key, 0).ok()?;
+        let (v, w) = c.split_at(verdict::COUNT as usize);
+        Some(Checks {
+            switches: self
+                .1
+                .is_some()
+                .then(|| Switches::from_counts(w.try_into().expect("CLOSE_COUNTS splits"))),
+            ..Checks::from_counts(v.try_into().expect("CLOSE_COUNTS splits"))
         })
     }
 }
@@ -354,9 +372,16 @@ fn attach_hold_probes(
     let verdicts = ebpf
         .take_map("VERDICTS")
         .ok_or_else(|| anyhow!("no VERDICTS map"))?;
+    let closes = ebpf
+        .take_map("CLOSES")
+        .ok_or_else(|| anyhow!("no CLOSES map"))?;
     Ok(Some((
         HashMap::try_from(holds)?,
-        Verdicts(PerCpuArray::try_from(verdicts)?, switches),
+        Verdicts(
+            Array::try_from(verdicts)?,
+            switches,
+            HashMap::try_from(closes)?,
+        ),
     )))
 }
 
@@ -366,7 +391,7 @@ fn attach_hold_probes(
 fn attach_switch_probes(
     ebpf: &mut Ebpf,
     out: &mut dyn FnMut(&Record),
-) -> anyhow::Result<Option<PerCpuArray<MapData, u64>>> {
+) -> anyhow::Result<Option<Array<MapData, u64>>> {
     let off = match btf::task_patch_state_offset(Path::new(VMLINUX_BTF)) {
         Ok(o) => o,
         Err(e) => {
@@ -397,7 +422,7 @@ fn attach_switch_probes(
     let map = ebpf
         .take_map("SWITCHES")
         .ok_or_else(|| anyhow!("no SWITCHES map"))?;
-    Ok(Some(PerCpuArray::try_from(map)?))
+    Ok(Some(Array::try_from(map)?))
 }
 
 /// Load the eBPF object, programs not yet loaded into the kernel.
