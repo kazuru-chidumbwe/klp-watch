@@ -9,8 +9,8 @@ use aya::{
     programs::KProbe,
 };
 use klp_watch_common::{
-    CLOSE_COUNTS, DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, offset, switch,
-    verdict,
+    CLOSE_COUNTS, DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, offset,
+    switch, verdict,
 };
 use klp_watch_core::{
     agent::DropCount,

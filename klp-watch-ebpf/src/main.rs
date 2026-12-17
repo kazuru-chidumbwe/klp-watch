@@ -1,5 +1,8 @@
 #![no_std]
 #![no_main]
+// The atomic add (`add_one`): the bpfel target's core has no AtomicU64.
+#![feature(core_intrinsics)]
+#![allow(internal_features)]
 
 use aya_ebpf::{
     helpers::{
@@ -12,8 +15,8 @@ use aya_ebpf::{
     programs::{ProbeContext, RetProbeContext},
 };
 use klp_watch_common::{
-    CLOSE_COUNTS, CLOSES_MAX, DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX, HoldEntry,
-    UPDATES_MAX, kind, offset, switch, verdict, verdict_index,
+    CLOSE_COUNTS, CLOSES_MAX, DROPS_INDEX, EADDRINUSE, Event, HOLD_FUNCTION_LEN, HOLDS_MAX,
+    HoldEntry, UPDATES_MAX, kind, offset, switch, verdict, verdict_index,
 };
 
 #[map]
@@ -164,8 +167,11 @@ static SWITCHES: Array<u64> = Array::with_max_entries(switch::COUNT, 0);
 fn add_one(count: *mut u64) {
     // SAFETY: the pointer is a value of an array map, which lives as long as the program; the add is atomic, so
     // CPUs adding at once lose nothing.
-    unsafe { core::sync::atomic::AtomicU64::from_ptr(count) }
-        .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let _ = unsafe {
+        core::intrinsics::atomic_xadd::<u64, u64, { core::intrinsics::AtomicOrdering::Relaxed }>(
+            count, 1,
+        )
+    };
 }
 
 #[inline(always)]
