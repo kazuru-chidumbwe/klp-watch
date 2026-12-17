@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Kernel tests: the oracle also reads the two stack verdicts in the form mainline kernels before 5.16 print
+  them, from `klp_check_stack` ("has an unreliable stack", "is sleeping on function"), so the hold checks can judge
+  a stock 5.10 to 5.15 kernel. Five new self-test cases (91 in all); three of them fail with the old pattern.
+
 ## 0.4.3 (2026-12-17)
 
 - New record `transition`: one line for each transition that ends, after the step that ended it, with its target,

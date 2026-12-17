@@ -60,8 +60,12 @@ STEP_LINES = [
 ]
 PATCHED_LINE = re.compile(r"^livepatch: '(?P<p>[^']+)': patching complete$")
 FAILED_LINE = re.compile(r"^livepatch: failed to enable patch '(?P<p>[^']+)'$")
+# Mainline before 5.16 prints the two stack verdicts from klp_check_stack and "is running" from klp_try_switch_task;
+# from 5.16 all three come from klp_try_switch_task. Distribution kernels numbered below 5.16 may carry either form.
 SWITCH_LINE = re.compile(
-    r"^livepatch: klp_try_switch_task: (?P<comm>.+):(?P<pid>\d+) "
+    r"^livepatch: (?:klp_try_switch_task"
+    r"|klp_check_stack(?=: .+:\d+ (?:has an unreliable stack|is sleeping on function \S+)$)): "
+    r"(?P<comm>.+):(?P<pid>\d+) "
     r"(?P<why>is running|has an unreliable stack|is sleeping on function (?P<fn>\S+))$")
 TARGET = {"patching": "patched", "unpatching": "unpatched"}
 
@@ -952,6 +956,12 @@ def k2_cases():
     def holds(tasks, mode="ebpf", kernel_source=True):
         return lambda: check_holds(hk, [{"event": "blocked", "patch": p, "tasks": tasks}], mode, {40}, fn,
                                    kernel_source)
+    # The same log as mainline before 5.16 prints it.
+    hk_old = [(0, 0, 0, f"livepatch: klp_check_stack: kworker/0:1:40 is sleeping on function {fn}"),
+              (0, 0, 0, "livepatch: klp_try_switch_task: kworker/0:1:40 is running")]
+
+    def holds_old(tasks):
+        return lambda: check_holds(hk_old, [{"event": "blocked", "patch": p, "tasks": tasks}], "ebpf", {40}, fn, True)
     cases += [("holds: kernel reason matches", holds([task(40, "sleeping_in", fn)]), None),
               ("holds: kernel says running, also logged", holds([task(40, "sleeping_in", fn), task(40, "running")]),
                None),
@@ -963,6 +973,9 @@ def k2_cases():
               ("holds: only inferred where the kernel could say",
                holds([task(40, "sleeping_in", fn, "inferred")]), "hold-reason"),
               ("holds: no hold", holds([{"tid": 40, "pid": 40, "comm": "k"}]), "hold-shape"),
+              ("holds: pre-5.16 log, kernel reason matches", holds_old([task(40, "sleeping_in", fn)]), None),
+              ("holds: pre-5.16 log, wrong function", holds_old([task(40, "sleeping_in", "other_func")]),
+               "hold-kernel"),
               ("holds: unknown reason word", holds([task(40, "stuck")]), "hold-shape")]
 
     # Started during the transition: one report per list, in order.
@@ -1151,14 +1164,21 @@ def self_test():
                  "livepatch: 'p': reversing transition from patching to unpatching"):
         if [s["function"] for s in kernel_steps([(0, 0, 7, line)])[0]] != ["klp_reverse_transition"]:
             failures.append(f"reverse line not recognised: {line}")
-    # klp_try_switch_task's three reasons as transition.c prints them (v5.14 to v7.0): "has" takes no "is".
+    # The three reasons as transition.c prints them from 5.16 ("has" takes no "is"), and the two stack reasons in
+    # the form before 5.16, printed from klp_check_stack.
     for line, pid, fn in (("livepatch: klp_try_switch_task: cat:41 is running", "41", None),
                           ("livepatch: klp_try_switch_task: kworker/0:1:7 has an unreliable stack", "7", None),
                           ("livepatch: klp_try_switch_task: sh:99 is sleeping on function cmdline_proc_show", "99",
+                           "cmdline_proc_show"),
+                          ("livepatch: klp_check_stack: kworker/0:1:7 has an unreliable stack", "7", None),
+                          ("livepatch: klp_check_stack: sh:99 is sleeping on function cmdline_proc_show", "99",
                            "cmdline_proc_show")):
         m = SWITCH_LINE.match(line)
         if not m or m["pid"] != pid or m["fn"] != fn:
             failures.append(f"switch line not recognised: {line}")
+    # klp_check_stack never reports a running task.
+    if SWITCH_LINE.match("livepatch: klp_check_stack: cat:41 is running"):
+        failures.append("switch line: 'is running' from klp_check_stack accepted")
     k2 = k2_cases()
     for label, run, want in k2:
         try:
@@ -1171,8 +1191,8 @@ def self_test():
     for f in failures:
         print("FAIL", f)
     # The inline checks above: failed-enable 1, quiet 2, reconcile 2, clock calibration 2, clock source 2, slide 1,
-    # median 1, read_clock 1, drift_ppm 2, enable window 3, reversal line 2, switch line 3.
-    inline = 22
+    # median 1, read_clock 1, drift_ppm 2, enable window 3, reversal line 2, switch line 6.
+    inline = 25
     n = len(cases) + inline + len(k2)
     print(f"self-test: {n - len(failures)} of {n} cases behave")
     return 1 if failures else 0
