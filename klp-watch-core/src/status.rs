@@ -162,12 +162,28 @@ fn subdirs(p: &Path) -> Vec<(String, std::path::PathBuf)> {
 /// Every patch under `root` (normally `/sys/kernel/livepatch`), sorted by name. Err when the directory
 /// exists but cannot be read; Ok(None) when it does not exist.
 pub fn read_patches(root: &Path) -> Result<Option<Vec<Patch>>, String> {
+    read_patches_with(root, |_| {})
+}
+
+/// [`read_patches`], calling `after_flags` with each patch's directory once its flags are read and before its
+/// functions are (tests use it to change sysfs between the two reads).
+fn read_patches_with(
+    root: &Path,
+    mut after_flags: impl FnMut(&Path),
+) -> Result<Option<Vec<Patch>>, String> {
     if !root.exists() {
         return Ok(None);
     }
     fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut out = Vec::new();
     for (name, dir) in subdirs(root) {
+        // The flags first. When a cumulative patch's transition ends, the kernel discards the patch's no-op functions
+        // (named like the functions they return to original code) before it clears its transition flag
+        // (klp_complete_transition). Read in this order, a patch whose flag reads 0 has lost its no-ops, and functions
+        // read with the no-ops still there belong to a patch read as in transition. The other order could see the
+        // patch settled with its no-ops, and a replacement read that way returned nothing.
+        let (enabled, transition) = (flag(&dir.join("enabled")), flag(&dir.join("transition")));
+        after_flags(&dir);
         let objects = subdirs(&dir)
             .into_iter()
             .map(|(oname, odir)| {
@@ -181,7 +197,6 @@ pub fn read_patches(root: &Path) -> Result<Option<Vec<Patch>>, String> {
                 }
             })
             .collect();
-        let (enabled, transition) = (flag(&dir.join("enabled")), flag(&dir.join("transition")));
         // A patch removed while it is being read has lost its attributes (the kernel creates and removes them with
         // the directory). It is left out, so the report never shows a patch that is gone with unknown attributes.
         let gone = !(dir.join("enabled").exists() && dir.join("transition").exists());
@@ -1327,6 +1342,58 @@ mod tests {
         fs::write(d.path().join("going").join("enabled"), "1\n").unwrap();
         let patches = read_patches(d.path()).unwrap().unwrap();
         assert!(patches.iter().all(|p| p.name != "going"));
+    }
+
+    #[test]
+    fn a_transition_that_ends_between_the_flags_and_the_functions_reads_as_in_transition() {
+        // A cumulative patch replacing another: its no-op for the function it returns, its own function, in transition.
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("replace");
+        for f in ["own,1", "cmdline_proc_show,1"] {
+            fs::create_dir_all(dir.join("vmlinux").join(f)).unwrap();
+        }
+        for (a, v) in [
+            ("enabled", "1\n"),
+            ("transition", "1\n"),
+            ("replace", "1\n"),
+        ] {
+            fs::write(dir.join(a), v).unwrap();
+        }
+        // The transition ends after the flags are read, in the kernel's order: the no-op goes, then the flag.
+        let patches = read_patches_with(d.path(), |p| {
+            fs::remove_dir(p.join("vmlinux").join("cmdline_proc_show,1")).unwrap();
+            fs::write(p.join("transition"), "0\n").unwrap();
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(patches[0].transition, Some(true));
+        assert_eq!(patches[0].objects[0].function_entries, vec!["own,1"]);
+        // Read as in transition, the replacement waits a round and then returns the function.
+        let old = patch_with(
+            "livepatch",
+            Some(false),
+            false,
+            &[("vmlinux", &["cmdline_proc_show,1"])],
+        );
+        let busy = patch_with(
+            "replace",
+            Some(true),
+            true,
+            &[("vmlinux", &["cmdline_proc_show,1", "own,1"])],
+        );
+        let mut w = ReplaceWatch::default();
+        assert!(w.update(std::slice::from_ref(&old), 1).is_empty());
+        assert!(w.update(&[old.clone(), busy], 2).is_empty());
+        assert!(w.update(&patches, 3).is_empty());
+        let settled = read_patches(d.path()).unwrap().unwrap();
+        assert_eq!(
+            replaced_records(w.update(&settled, 4)),
+            vec![(
+                "replace".into(),
+                vec!["livepatch".into()],
+                vec!["vmlinux/cmdline_proc_show,1".into()]
+            )]
+        );
     }
 
     #[test]

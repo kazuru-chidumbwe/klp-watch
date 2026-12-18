@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.5 (2026-12-18)
+
+- `replaced`: a cumulative patch whose transition ended while the agent read it no longer reports that it returned
+  nothing. The agent read a patch's functions before its `enabled` and `transition` flags. The kernel discards the
+  patch's no-op functions, which carry the names of the functions it returns, before it clears the flag, so a read
+  that spanned the end of the transition saw the patch settled with its no-ops still there, and `returned` came out
+  empty (two runs in about 120 of the kernel suite's test-replaced on mainline 6.18.68, one of 84 on Ubuntu 22.04).
+  The flags are now read first.
+
 ## 0.4.4 (2026-12-18)
 
 - Transition counts: each `transition` record now carries the verdict and switch counts as they stood when that
