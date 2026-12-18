@@ -129,27 +129,17 @@ jobs:
           promtool test rules klp-watch.rules.test.yml
 
   reproducible:
-    # Two release builds of this commit in two different folders, each from a fresh clone and without a cache,
-    # must give identical SHA256SUMS: no path of the build folder may reach the binary.
+    # Two release builds of this commit in two different folders, each from a fresh clone and without a cache, in
+    # the release build image (build/Containerfile), must give identical SHA256SUMS: no path of the build folder may
+    # reach the binary.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
-          components: rust-src
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_STABLE }}
-          targets: x86_64-unknown-linux-musl
-      - name: Install bpf-linker, musl-tools and nfpm
-        run: scripts/ci-install-tools.sh
       - name: Build in two folders and compare
         run: |
           for d in "$RUNNER_TEMP/a/klp-watch" "$RUNNER_TEMP/second/build/tree/kw"; do
             git clone -q --no-local "$GITHUB_WORKSPACE" "$d"
-            (cd "$d" && scripts/release.sh "$d.out")
+            (cd "$d" && scripts/release-in-container.sh "$d.out")
           done
           cat "$RUNNER_TEMP/a/klp-watch.out/SHA256SUMS" "$RUNNER_TEMP/second/build/tree/kw.out/SHA256SUMS"
           cmp "$RUNNER_TEMP/a/klp-watch.out/SHA256SUMS" "$RUNNER_TEMP/second/build/tree/kw.out/SHA256SUMS"

@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# The release build environment. scripts/release.sh builds a release only inside an image made from this file and
+# scripts/toolchain.env (scripts/build-image.sh makes it; scripts/release-in-container.sh runs a build in it), so a
+# release does not depend on the machine that builds it. The C compiler, linker and musl come from the Ubuntu
+# archive as it stood at UBUNTU_SNAPSHOT (snapshot.ubuntu.com), on the base image pinned by digest; the Rust
+# toolchains (with what rust-toolchain.toml asks for, so rustup never installs at build time), bpf-linker and nfpm
+# are the versions and checksums pinned in scripts/toolchain.env. Two hosts that
+# build this image and then a release of one commit get the same bytes. Only ca-certificates comes from the live
+# archive, before the snapshot is set: the snapshot is served over HTTPS, and certificates do not reach the build.
+ARG UBUNTU_IMAGE
+FROM ${UBUNTU_IMAGE}
+ARG UBUNTU_SNAPSHOT
+ENV DEBIAN_FRONTEND=noninteractive RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo \
+	PATH=/opt/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+COPY Containerfile toolchain.env /etc/klp-watch-build/
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates > /dev/null \
+	&& rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list \
+	&& printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s\nSuites: noble noble-updates noble-security\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+		"$UBUNTU_SNAPSHOT" > /etc/apt/sources.list.d/ubuntu.sources \
+	&& apt-get update -qq \
+	&& apt-get install -y -qq --no-install-recommends curl gcc libc6-dev binutils make musl-tools git zstd \
+		python3 > /dev/null \
+	&& rm -rf /var/lib/apt/lists/*
+RUN . /etc/klp-watch-build/toolchain.env \
+	&& curl -sSfL -o /tmp/rustup-init \
+		"https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init" \
+	&& echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c - \
+	&& chmod 0755 /tmp/rustup-init \
+	&& /tmp/rustup-init -y -q --no-modify-path --profile minimal --default-toolchain "$RUST_STABLE" \
+		--target x86_64-unknown-linux-musl --component clippy,rustfmt \
+	&& rustup toolchain install --profile minimal --component rust-src,rustfmt "$RUST_EBPF_NIGHTLY" \
+	&& curl -sSfL -o /tmp/bpf-linker.tar.zst \
+		"https://github.com/aya-rs/bpf-linker/releases/download/v${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
+	&& echo "${BPF_LINKER_SHA256}  /tmp/bpf-linker.tar.zst" | sha256sum -c - \
+	&& mkdir /tmp/bl && tar --zstd -x -C /tmp/bl -f /tmp/bpf-linker.tar.zst \
+	&& install -m 0755 "$(find /tmp/bl -type f -name bpf-linker | head -1)" /usr/local/bin/bpf-linker \
+	&& curl -sSfL -o /tmp/nfpm.tar.gz \
+		"https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+	&& echo "${NFPM_SHA256}  /tmp/nfpm.tar.gz" | sha256sum -c - \
+	&& tar -C /usr/local/bin -xzf /tmp/nfpm.tar.gz nfpm \
+	&& rm -rf /tmp/rustup-init /tmp/bpf-linker.tar.zst /tmp/bl /tmp/nfpm.tar.gz \
+	&& chmod -R a+rX /opt/rustup /opt/cargo

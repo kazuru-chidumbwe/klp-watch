@@ -44,7 +44,8 @@ jobs:
           [ "v$V" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, Cargo.toml $V"; exit 1; }
           echo "V=$V" >> "$GITHUB_ENV"
       - run: cargo test -p klp-watch-core -p klp-watch-common
-      - run: scripts/release.sh "$RUNNER_TEMP/dist"
+      # In the release build image (build/Containerfile), as on any other machine that builds this release.
+      - run: scripts/release-in-container.sh "$RUNNER_TEMP/dist"
       - run: scripts/package.sh "$RUNNER_TEMP/dist/klp-watch-$V-x86_64-linux.tar.gz" "$RUNNER_TEMP/dist"
       - run: scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
       - name: SBOMs

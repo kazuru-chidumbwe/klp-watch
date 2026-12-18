@@ -9,6 +9,14 @@
   empty (two runs in about 120 of the kernel suite's test-replaced on mainline 6.18.68, one of 84 on Ubuntu 22.04).
   The flags are now read first.
 
+- Release builds: a release is built only inside an image made from the new `build/Containerfile` and
+  `scripts/toolchain.env` (`scripts/build-image.sh`, `scripts/release-in-container.sh`), which pins the Ubuntu 24.04
+  base by digest, the C compiler, linker and musl by an Ubuntu archive snapshot, and rustup-init and bpf-linker by
+  checksum. The C toolchain reaches the static binary: two builds of 0.4.4 from one commit with the same Rust
+  toolchains, one on an Ubuntu 22.04 base and one on 24.04, differed. `release.sh` refuses to run outside the image,
+  and BUILDINFO names the image, the C compiler and the linker. The release workflow and the CI job "reproducible"
+  build in the image.
+
 ## 0.4.4 (2026-12-18)
 
 - Transition counts: each `transition` record now carries the verdict and switch counts as they stood when that
