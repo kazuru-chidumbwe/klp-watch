@@ -1,13 +1,22 @@
 # Changelog
 
+## 0.4.6 (2026-12-18)
+
+- `replaced`: a cumulative patch whose whole transition fell between two status rounds no longer reports that it
+  returned nothing. A round that read the patch just created, before its transition began, saw its no-op functions;
+  the next round saw it enabled with the no-ops discarded, and the agent took the shorter list for a patch being
+  freed and kept the old one. This caused every test-replaced failure the kernel suite showed at 0.4.4 and 0.4.5
+  (twice on mainline 6.18.68, twice on Ubuntu 22.04): in each, the round before the report had read the new patch not
+  yet enabled. A patch that became enabled between two rounds now keeps the list read last.
+
 ## 0.4.5 (2026-12-18)
 
 - `replaced`: a cumulative patch whose transition ended while the agent read it no longer reports that it returned
   nothing. The agent read a patch's functions before its `enabled` and `transition` flags. The kernel discards the
   patch's no-op functions, which carry the names of the functions it returns, before it clears the flag, so a read
   that spanned the end of the transition saw the patch settled with its no-ops still there, and `returned` came out
-  empty (two runs in about 120 of the kernel suite's test-replaced on mainline 6.18.68, one of 84 on Ubuntu 22.04).
-  The flags are now read first.
+  empty. With the agent paused for 400 ms between the two reads, test-replaced failed 25 times in 30 on mainline
+  6.18.68. The flags are now read first.
 
 - Release builds: a release is built only inside an image made from the new `build/Containerfile` and
   `scripts/toolchain.env` (`scripts/build-image.sh`, `scripts/release-in-container.sh`), which pins the Ubuntu 24.04

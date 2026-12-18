@@ -256,7 +256,9 @@ pub fn returned(old: &Patch, new: &Patch) -> Vec<String> {
 
 /// The state of a patch seen before as `old` and now as `new`. The kernel removes a freed patch's object directories
 /// before its own, so a round that reads in between finds it with fewer functions: keep those of the round before.
-/// A patch in transition may lose functions for good (a cumulative patch's no-ops, discarded when it ends).
+/// A patch in transition may lose functions for good (a cumulative patch's no-ops, discarded when it ends). So may a
+/// patch read before its transition began and enabled now: the whole transition, no-ops discarded, fell between the
+/// two rounds. A patch being freed is never enabled again, so the rule above still holds for it.
 fn settled(old: &Patch, new: &Patch) -> Patch {
     let entries = |p: &Patch| {
         p.objects
@@ -264,7 +266,8 @@ fn settled(old: &Patch, new: &Patch) -> Patch {
             .map(|o| o.function_entries.len())
             .sum::<usize>()
     };
-    if old.transition != Some(true) && entries(new) < entries(old) {
+    let enabled_since = old.enabled != Some(true) && new.enabled == Some(true);
+    if old.transition != Some(true) && !enabled_since && entries(new) < entries(old) {
         Patch {
             objects: old.objects.clone(),
             ..new.clone()
@@ -1232,6 +1235,61 @@ mod tests {
             vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
         );
         assert!(w.update(std::slice::from_ref(&k2), 4).is_empty());
+    }
+
+    /// `patch_with`, read before its transition began: enabled and transition both 0.
+    fn not_yet_enabled(mut p: Patch) -> Patch {
+        p.enabled = Some(false);
+        p.transition = Some(false);
+        p
+    }
+
+    #[test]
+    fn a_whole_transition_between_two_rounds_returns_the_functions() {
+        // One round reads k2 just created, with its no-op for k1's function, before its transition starts. The
+        // transition then runs and ends (no-ops discarded, k1 removed) before the next round.
+        let k1 = patch_with("k1", Some(false), false, &[("vmlinux", &["a,1"])]);
+        let k2_new = not_yet_enabled(patch_with(
+            "k2",
+            Some(true),
+            false,
+            &[("vmlinux", &["a,1", "b,1"])],
+        ));
+        let k2 = patch_with("k2", Some(true), false, &[("vmlinux", &["b,1"])]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        assert!(w.update(&[k1.clone(), k2_new], 2).is_empty());
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&k2), 3)),
+            vec![("k2".into(), vec!["k1".into()], vec!["vmlinux/a,1".into()])]
+        );
+        assert!(w.update(std::slice::from_ref(&k2), 4).is_empty());
+    }
+
+    #[test]
+    fn a_whole_transition_between_two_rounds_before_linux_6_11() {
+        // The census record of 18 Dec (jammy, 5.15): no replace attribute; the enable's return, with the flag, is
+        // read after the transition ended.
+        let k1 = patch_with("k1", None, false, &[("vmlinux", &["cmdline_proc_show,1"])]);
+        let k2_new = not_yet_enabled(patch_with(
+            "k2",
+            None,
+            false,
+            &[("vmlinux", &["cmdline_proc_show,1", "meminfo_proc_show,1"])],
+        ));
+        let k2 = patch_with("k2", None, false, &[("vmlinux", &["meminfo_proc_show,1"])]);
+        let mut w = ReplaceWatch::default();
+        w.update(std::slice::from_ref(&k1), 1);
+        assert!(w.update(&[k1.clone(), k2_new], 2).is_empty());
+        enable(&mut w, 7, Some(true), 0);
+        assert_eq!(
+            replaced_records(w.update(std::slice::from_ref(&k2), 3)),
+            vec![(
+                "k2".into(),
+                vec!["k1".into()],
+                vec!["vmlinux/cmdline_proc_show,1".into()]
+            )]
+        );
     }
 
     #[test]
