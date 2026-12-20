@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- Without the kernel's reason (no eBPF, no BTF, or before the kernel's next try), the reason a task holds a
+  transition is inferred from its stack, read for each holding task, and no longer from the wait channel alone
+  unless `--stacks` was given. The wait channel names only the innermost function, so a task asleep in a function
+  called from a changed one was reported as `unknown`: in the 0.4.1 kernel tests this was every inferred reason
+  for the busy kworker. The stack is still printed only with `--stacks`.
+- Kernel tests: `test-enable-busy`, a second patch loaded while a transition is held, which the kernel refuses
+  with -EBUSY without a log line. The oracle's self-test has 86 cases, and the blocked-task note counts how often
+  an inferred reason names the function the kernel found.
+- Kernel tests: the clock calibration takes a mark's kernel log time at the start of its write, where printk
+  stores the record, not at the middle. Where a console prints the line, the write takes about 2.3 ms (the
+  Debian 12 and 13 guests), and the midpoint put every kernel line about 1.2 ms late, which the timing results
+  showed as Debian's larger gaps. Recomputed from saved runs, Debian's worst gap per test falls from 0.68 and
+  0.77 ms to 0.08 and 0.04 ms; the other kernels move by microseconds. Tests only.
+- Tests: mutation testing of the core library with cargo-mutants 27.1.0. Of 704 mutants, 667 are caught by the
+  unit tests (665 fail a test, 2 time out), 35 do not build, and 2 survive; neither can change behaviour, since the
+  tracker's stored report always belongs to the transition that is open. 16 tests were added for the 51 that
+  survived the first run; one clock calculation moved into its own function so it can be tested. Tests only.
+- CI: a native aarch64 build (static, musl) with the unit tests, on GitHub's arm64 runners. No arm64 binary is
+  released until the kernel suite runs on an arm64 kernel.
 - Kernel tests: each test starts from an empty results folder. When `--results` named a folder used before,
   a test that had failed there kept its clock marks, and the next run calibrated the clocks with marks from an
   earlier boot, so it could report a drift that never happened and decline to judge timing. Tests only; the

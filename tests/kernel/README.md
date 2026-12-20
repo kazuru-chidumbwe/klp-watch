@@ -98,6 +98,7 @@ a live patch whose target function does not exist, so `klp_enable_patch()` fails
 | `test-enable-fails` | a patch whose pre-patch callback fails, so the kernel cancels it |
 | `test-start-mid-transition` | klp-watch started while a transition is already held |
 | `test-enable-nosymbol` | a patch naming a function the kernel does not have (`klpw_fail`): the enable fails before any transition |
+| `test-enable-busy` | a second patch loaded while a transition is held: the kernel refuses it with -EBUSY and logs nothing, so with eBPF klp-watch's enable and return events are the only record besides insmod's error |
 | `test-probes` | the kernel's kprobe list holds exactly the probes klp-watch reports, live, each at its function's entry, and none once it stops |
 | `test-agent-restart` | the agent killed and started again while a transition it reported as stalled is held: the restarted agent raises `transition-stalled` within 3 s, not after another `--stall-after`, and resolves it when the transition completes |
 | `test-metrics` | the agent's textfile after a patch enabled and disabled, an enable that fails in a pre-patch callback, and a transition held, reversed and released: each counted in `klp_watch_transition_duration_seconds` by target and result (with eBPF) or as ended (without), and the pending-task gauge above 0 only while the transition is held |

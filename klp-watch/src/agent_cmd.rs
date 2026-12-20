@@ -702,7 +702,7 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                             t.kernel_holds(&mut rep.tasks, since);
                         }
                         let patched = tasks::patched_functions(Path::new(SYSFS), &rep.patch);
-                        tasks::explain(&mut rep.tasks, &rep.patch, &patched);
+                        tasks::explain_from_proc(Path::new(PROC), &mut rep.tasks, &rep.patch, &patched);
                         refresh.reported(&rep);
                         Some(rep)
                     }

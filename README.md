@@ -174,6 +174,8 @@ right level:
 | `ebpf-unavailable` | warning, `warning` | the agent polls sysfs only, so failed enables and forced transitions are not seen |
 | any, `resolved` | `notice` | the condition ended |
 
+What each alert means and what to do about it: [docs/alerts.md](docs/alerts.md).
+
 ```bash
 sudo klp-watch agent --textfile /var/lib/prometheus/node-exporter/klp-watch.prom --json-log /var/log/klp-watch/events.jsonl
 ```
@@ -306,7 +308,8 @@ function the transition changes), `unreliable_stack` or `unknown`, and `source` 
 With eBPF it is `kernel`: two probes on `klp_check_and_switch_task` keep the kernel's verdict from its last try to
 switch each task, which it makes about once a second, and a verdict from before the transition began is ignored.
 Without eBPF, or on kernels without that function (mainline 5.15 and older), it is `inferred` from `/proc`: the
-scheduler state, then the stack (with `--stacks`) or the wait channel. Only the kernel can say a stack is unreliable.
+scheduler state, then the task's stack, read for each task that holds the transition (the wait channel if the
+stack cannot be read); the stack is printed only with `--stacks`. Only the kernel can say a stack is unreliable.
 Reading every thread costs about 20 us per thread (1.27 s with 64,000 threads on a 4-vCPU guest), so the reads are
 spaced to take at most 10% of one CPU, and between two reads the last one stands in. The first read of a new
 transition is never delayed.

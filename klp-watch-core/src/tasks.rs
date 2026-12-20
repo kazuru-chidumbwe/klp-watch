@@ -201,6 +201,37 @@ pub fn explain(tasks: &mut [Task], patch: &str, patched: &[String]) {
     }
 }
 
+/// As [`explain`], but a task that needs an inferred reason and was scanned without its stack has its stack read
+/// from `proc_root` (normally /proc) for the inference. The wait channel names only the innermost function, so a
+/// task asleep in a function called from a changed one would otherwise get `unknown`. Only the tasks that hold the
+/// transition and lack the kernel's reason are read, not every thread. The stack read here is not kept: the report
+/// carries a stack only when stacks were asked for. A stack that cannot be read leaves the wait channel to decide.
+pub fn explain_from_proc(proc_root: &Path, tasks: &mut [Task], patch: &str, patched: &[String]) {
+    for t in tasks.iter_mut().filter(|t| t.hold.is_none()) {
+        let read = t.stack.is_none().then(|| {
+            read_stack(
+                &proc_root
+                    .join(t.pid.to_string())
+                    .join("task")
+                    .join(t.tid.to_string())
+                    .join("stack"),
+            )
+        });
+        let hold = match read.flatten() {
+            Some(frames) => infer_hold(
+                &Task {
+                    stack: Some(frames),
+                    ..t.clone()
+                },
+                patch,
+                patched,
+            ),
+            None => infer_hold(t, patch, patched),
+        };
+        t.hold = Some(hold);
+    }
+}
+
 /// The scheduler state letter in a /proc stat line: the first field after the command name, which is in
 /// parentheses and may itself hold spaces and parentheses.
 fn stat_state(stat: &str) -> String {
@@ -662,6 +693,7 @@ mod tests {
         // A report with every reason from the kernel, or with no tasks, is not watched.
         let mut r = HoldRefresh::default();
         r.reported(&again);
+        assert!(r.last.is_none());
         assert_eq!(r.refresh(Some(("p", 1)), 2_400, verdict(3)), None);
     }
 
@@ -812,6 +844,47 @@ mod tests {
     }
 
     #[test]
+    fn explain_from_proc_reads_the_stack_for_the_inference_but_does_not_keep_it() {
+        let d = sample_proc();
+        let patched = vec!["busymod_work_func".to_string()];
+        // The kworker sleeps in msleep, called from the changed function: the wait channel alone cannot tell.
+        let mut by_wchan = blocking(scan(d.path(), false), 1);
+        explain(&mut by_wchan, "p", &patched);
+        let k = by_wchan.iter().find(|t| t.tid == 200).unwrap();
+        assert_eq!(k.hold.as_ref().unwrap().reason, HoldReason::Unknown);
+
+        let mut tasks = blocking(scan(d.path(), false), 1);
+        explain_from_proc(d.path(), &mut tasks, "p", &patched);
+        let k = tasks.iter().find(|t| t.tid == 200).unwrap();
+        let h = k.hold.as_ref().unwrap();
+        assert_eq!(h.reason, HoldReason::SleepingIn);
+        assert_eq!(h.function.as_deref(), Some("busymod_work_func"));
+        assert_eq!(h.source, HoldSource::Inferred);
+        assert!(
+            k.stack.is_none(),
+            "a stack read only for the inference must not be reported"
+        );
+
+        // A reason the kernel gave is kept, and its task's stack is not read.
+        let mut tasks = blocking(scan(d.path(), false), 1);
+        tasks[0].hold = Some(Hold {
+            reason: HoldReason::Running,
+            function: None,
+            source: HoldSource::Kernel,
+        });
+        let before = tasks[0].hold.clone();
+        explain_from_proc(d.path(), &mut tasks, "p", &patched);
+        assert_eq!(tasks[0].hold, before);
+
+        // An unreadable stack leaves the wait channel to decide.
+        let gone = tempfile::tempdir().unwrap();
+        let mut tasks = blocking(scan(d.path(), false), 1);
+        explain_from_proc(gone.path(), &mut tasks, "p", &patched);
+        let k = tasks.iter().find(|t| t.tid == 200).unwrap();
+        assert_eq!(k.hold.as_ref().unwrap().reason, HoldReason::Unknown);
+    }
+
+    #[test]
     fn blocking_depends_on_direction() {
         let d = sample_proc();
         let patching: Vec<u32> = blocking(scan(d.path(), false), 1)
@@ -875,6 +948,16 @@ mod tests {
         let r = tr.poll(5_500_000_000, None, s).unwrap();
         assert!(r.tasks.is_empty() && r.patch == "p");
         assert!(tr.poll(6_500_000_000, None, s).is_none());
+    }
+
+    #[test]
+    fn tracker_counts_the_running_transitions_age() {
+        let mut tr = BlockTracker::new(2_000_000_000);
+        assert_eq!(tr.elapsed_ms(5_000_000_000), None);
+        assert!(tr.poll(1_000_000_000, Some(("p", 1)), Vec::new).is_none());
+        assert_eq!(tr.elapsed_ms(3_500_000_000), Some(2_500));
+        assert!(tr.poll(4_000_000_000, None, Vec::new).is_none());
+        assert_eq!(tr.elapsed_ms(5_000_000_000), None);
     }
 
     #[test]

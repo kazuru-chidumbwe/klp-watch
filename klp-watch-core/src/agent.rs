@@ -453,6 +453,16 @@ mod tests {
             hint: None,
         };
         assert_eq!(record_priority(&in_transition), prio::NOTICE);
+        // A probe that did not attach leaves a gap in the record; one that did is detail.
+        let probe = |attached| Record::Probe {
+            function: "klp_enable_patch".into(),
+            program: "on_enable_patch".into(),
+            on_return: false,
+            attached,
+            error: None,
+        };
+        assert_eq!(record_priority(&probe(false)), prio::WARNING);
+        assert_eq!(record_priority(&probe(true)), prio::DEBUG);
     }
 
     #[test]

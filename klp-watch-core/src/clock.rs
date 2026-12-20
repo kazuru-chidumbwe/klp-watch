@@ -10,6 +10,12 @@ pub fn realtime_offset_ns() -> i128 {
     let m1 = read(libc::CLOCK_MONOTONIC);
     let r = read(libc::CLOCK_REALTIME);
     let m2 = read(libc::CLOCK_MONOTONIC);
+    offset_from(m1, r, m2)
+}
+
+/// `r` minus the midpoint of `m1` and `m2`, the monotonic reads taken before and after it.
+#[cfg(any(target_os = "linux", test))]
+fn offset_from(m1: i128, r: i128, m2: i128) -> i128 {
     r - (m1 + (m2 - m1) / 2)
 }
 
@@ -43,6 +49,12 @@ mod tests {
     fn wall_is_monotonic_plus_offset() {
         assert_eq!(wall_ns(5_000, 1_000_000), 1_005_000);
         assert_eq!(wall_ns(5_000, -10_000), 0);
+    }
+
+    #[test]
+    fn offset_is_taken_at_the_midpoint_of_the_monotonic_reads() {
+        assert_eq!(offset_from(1_000, 50_000, 1_400), 48_800);
+        assert_eq!(offset_from(1_000, 50_000, 1_000), 49_000);
     }
 
     #[cfg(target_os = "linux")]
