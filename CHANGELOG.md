@@ -13,7 +13,7 @@
   compares every event, thread, argument and count, and each holder the kernel names. The release SBOM is now one file,
   because the eBPF programs use no crates.
 - A container image of the release binary: `scripts/build-container.sh` makes it from the release tarball, so it runs the
-  same bytes as the packages.
+  same bytes as the packages. See `docs/container.md`.
 
 ## 0.4.6 (2026-12-18)
 

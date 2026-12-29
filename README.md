@@ -17,7 +17,7 @@ The commands:
 | `klp-watch cves` | the CVEs the live patches on this host are said to fix, and whether each patch is in force; see [`docs/cves.md`](docs/cves.md) | no root, no eBPF |
 
 Install: one statically linked x86_64 binary with its man page and systemd units, the same on every distribution;
-see [`docs/install.md`](docs/install.md). Prometheus alert rules, a Grafana dashboard, Wazuh rules and a logrotate
+see [`docs/install.md`](docs/install.md). It also runs as a container: [`docs/container.md`](docs/container.md). Prometheus alert rules, a Grafana dashboard, Wazuh rules and a logrotate
 file are in [`contrib/`](contrib). To build from source, see [Build](#build).
 
 User space is written in Rust with [Aya](https://aya-rs.dev), the eBPF programs in C with libbpf's headers.
