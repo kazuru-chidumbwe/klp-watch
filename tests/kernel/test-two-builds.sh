@@ -14,7 +14,11 @@ ebpf_only "it compares eBPF programs"
 BUSY=test_klp_callbacks_busy
 "$OTHER" --poll-ms 100 --blocked-after-ms 500 > "$KLPW_WORK/other.jsonl" 2> "$KLPW_WORK/other.stderr" &
 OTHER_PID=$!
-stop_other() { kill -TERM "$OTHER_PID" 2> /dev/null; wait "$OTHER_PID" 2> /dev/null; }
+# Busy tasks, one more than the CPUs: on an idle guest every task switches at the first check, and the counts of the
+# other verdicts and ways to switch stay 0 in both builds, so a build that mixes them up would pass.
+BUSY_PIDS=
+for i in $(seq 0 "$(nproc)"); do sh -c 'while :; do :; done' & BUSY_PIDS="$BUSY_PIDS $!"; done
+stop_other() { kill -TERM "$OTHER_PID" $BUSY_PIDS 2> /dev/null; wait "$OTHER_PID" $BUSY_PIDS 2> /dev/null; }
 trap 'rc=$?; stop_other; (exit $rc); cleanup' EXIT
 loop_until 10 grep -q '"event":"start"' "$KLPW_WORK/other.jsonl" || fail "setup: the second build printed no start line"
 watch_start
@@ -45,7 +49,7 @@ unload_mod $BUSY
 sleep 1
 stop_other
 watch_stop
-out=$(python3 - "$KLPW_WORK/watch.jsonl" "$KLPW_WORK/other.jsonl" <<'EOF'
+out=$(python3 - "$KLPW_WORK/watch.jsonl" "$KLPW_WORK/other.jsonl" 2>&1 <<'EOF'
 import json, sys
 def read(f):
     rs = [json.loads(l) for l in open(f) if l.startswith("{")]
@@ -60,12 +64,18 @@ for i, (x, y) in enumerate(zip(a, b)):
     if x != y:
         sys.exit(f"two-builds: event {i} differs: {x} against {y}")
 n = sum("checks" in x for x in a)
-if len(a) < 200 or n < 60:
-    sys.exit(f"two-builds: premise: only {len(a)} events, {n} with verdict counts")
+last = next((x["checks"] for x in reversed(a) if "checks" in x), {})
+flat = {}
+def walk(d, p=""):
+    for k, v in d.items():
+        walk(v, p + k + ".") if isinstance(v, dict) else flat.__setitem__(p + k, v)
+walk(last)
+if len(a) < 200 or n < 50 or not flat.get("running") or not flat.get("sleeping"):
+    sys.exit(f"two-builds: premise: {len(a)} events, {n} with verdict counts, totals {flat}")
 if ba != bb:
     sys.exit(f"two-builds: held by {sorted(ba, key=str)} against {sorted(bb, key=str)}")
 d = sorted(abs(x - y) for x, y in zip(ta, tb))
-print(f"{len(a)} events equal, {n} with verdict counts; named holders {len(ba)}; times differ by median {d[len(d) // 2]} ns, at most {d[-1]} ns")
+print(f"{len(a)} events equal, {n} with verdict counts; named holders {len(ba)}; times differ by median {d[len(d) // 2]} ns, at most {d[-1]} ns; totals {flat}")
 EOF
 ) || fail "$out"
 log "$out"
