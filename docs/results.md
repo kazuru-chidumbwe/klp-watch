@@ -153,3 +153,53 @@ with 12 enable and disable cycles and three transitions held for 120 s, read eve
 On Ubuntu 24.04 with 64,000 extra threads and a status round every second, the agent used 1.88% of one CPU with no
 extra threads and 10.73% with them in eBPF mode (1.82% and 10.57% polling), and at most 3,404 kB of memory (2,244 kB polling). Reading one holding
 task's stack took about 20 µs.
+
+## v0.4.6 (release commit c6e6fa9)
+
+The release binary (sha256 prefix b475b16b3284113d), from the release tarball, in throwaway KVM guests,
+18-21 Dec 2026.
+
+### Kernel test suite, 12 rounds
+
+`tests/kernel/run-tests.sh`, 22 tests in both modes, 12 rounds on each kernel: 84 runs of 44 results each. No test
+failed and every result was the same in all 12 rounds. The declared skips and the expected failure are as at 0.4.2.
+
+| Distribution | Kernel | Passed, eBPF | Passed, polling | Expected failures | Time difference, median / maximum |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 22.04 | 5.15.0-204 | 18 of 19 | 19 of 19 | 1 | 0.13 / 1.36 ms |
+| Ubuntu 24.04 | 6.8.0-147 | 19 of 19 | 19 of 19 | 0 | 0.04 / 0.31 ms |
+| Ubuntu 26.04 | 7.0.0-44 | 18 of 19 | 19 of 19 | 1 | 0.07 / 2.81 ms |
+| Debian 12 | 6.1.0-57 | 18 of 19 | 19 of 19 | 1 | 0.07 / 1.36 ms |
+| Debian 13 | 6.12.118 | 18 of 19 | 19 of 19 | 1 | 0.07 / 0.96 ms |
+| Rocky Linux 9 | 5.14.0-741.22.1 | 19 of 19 | 19 of 19 | 0 | 0.06 / 1.58 ms |
+| openSUSE Leap 15.6 | 6.4.0-150600.23.103 | 19 of 19 | 19 of 19 | 0 | 0.05 / 1.12 ms |
+
+The same census at 0.4.3 failed `test-metrics` with eBPF in 40 of 84 runs, and at 0.4.4 failed `test-replaced` with
+eBPF once in 84; the changes under 0.4.4 and 0.4.6 in the changelog are the fixes.
+
+One run each on mainline kernels, Fedora 45 (44 results, none failed) and Debian 13's 6.12.122 (the expected failure
+only): 5.10.276, 5.15.227, 6.6.165, 6.12.122, 6.18.68 and 7.3.9. From 6.6 on no test failed. On 5.10 and 5.15
+`test-probes`, `test-quiet` and `test-ring-pressure` fail with eBPF: `klp_check_and_switch_task` first appears in
+Linux 5.16, so the hold probes do not attach there and the reason a task holds a transition is inferred.
+
+Planted faults: each of 38 broken behaviours of the core library failed a unit test (183 tests), and each of seven
+broken builds failed the named kernel check on Debian 12 and on Rocky Linux 9. The oracle's self-test passed its 91
+cases. Mutation testing of the core library with cargo-mutants: of 882 mutants 46 do not build, 815 are caught and 21
+survive, 16 of them in the pairing of replaced patches with the patch that replaced them.
+
+### Cost
+
+As at 0.4.2: one hour idle and one hour with 12 enable and disable cycles and three transitions held for 120 s.
+
+| Distribution | Mode | CPU, mean | CPU time in 2 h | CPU, highest 10 s | Memory, median / maximum |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 24.04 | eBPF | 0.29% | 20.6 s | 8.0% | 3.48 / 3.50 MiB |
+| Ubuntu 24.04 | eBPF with stacks | 0.33% | 23.5 s | 8.2% | 3.48 / 3.51 MiB |
+| Ubuntu 24.04 | polling | 0.21% | 15.2 s | 3.8% | 2.00 / 2.05 MiB |
+| Rocky Linux 9 | eBPF | 0.17% | 12.5 s | 1.9% | 5.43 / 5.46 MiB |
+| Rocky Linux 9 | eBPF with stacks | 0.20% | 14.0 s | 2.2% | 5.43 / 5.47 MiB |
+| Rocky Linux 9 | polling | 0.16% | 11.8 s | 1.8% | 4.03 / 4.05 MiB |
+
+On Ubuntu 24.04 with a transition held and a status round every second, the agent used 1.82% of one CPU with no extra
+threads and 10.73% with 64,000 in eBPF mode (1.87% and 10.60% polling), and at most 3,636 kB of memory (2,344 kB
+polling).
