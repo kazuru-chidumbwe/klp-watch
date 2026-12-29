@@ -64,15 +64,15 @@ loaded and what was held).
 
 ## Building
 
-See [Build](README.md#build) in the README: the Rust toolchains and bpf-linker pinned in `scripts/toolchain.env`.
+See [Build](README.md#build) in the README: stable Rust, clang and libbpf's headers, with the versions releases use pinned in `scripts/toolchain.env`.
 Releases are built by `.github/workflows/release.yml` from a tag, with exactly those tools; each tarball names them
 in its `BUILDINFO` file.
 
 ## Before you send a change
 
 ```bash
-. scripts/toolchain.env && cargo "+$RUST_EBPF_NIGHTLY" fmt --all            # the pinned nightly; rustfmt.toml uses nightly options
-cargo clippy --workspace --exclude klp-watch-ebpf --all-targets -- -D warnings
+. scripts/toolchain.env && cargo "+$RUST_FMT_NIGHTLY" fmt --all             # the pinned nightly; rustfmt.toml uses nightly options
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p klp-watch-core -p klp-watch-common                            # no root
 ```
 
@@ -93,4 +93,4 @@ and a release build on every push and pull request.
 ## Licence
 
 By sending a change you agree that it is licensed as the project is: MIT or Apache-2.0 for user space, and MIT or
-GPL-2.0 for the eBPF program (`klp-watch-ebpf`).
+GPL-2.0 for the eBPF programs (`klp-watch/src/bpf`).

@@ -33,7 +33,7 @@ grep -q "^## $V\( \|$\)" CHANGELOG.md || { echo "release.sh: CHANGELOG.md has no
 grep -q "^V=$V$" docs/install.md || { echo "release.sh: docs/install.md is not for $V" >&2; exit 1; }
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 # No path of this checkout or of the cargo home may reach the binary, so a build in another folder, or by another
-# user, gives the same bytes (the eBPF object gets the same through trim-paths in klp-watch/build.rs).
+# user, gives the same bytes (the eBPF object gets the same through -ffile-prefix-map in klp-watch/build.rs).
 export RUSTFLAGS="--remap-path-prefix=$PWD=/klp-watch --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 TOOLS=$(scripts/check-toolchain.sh)
 

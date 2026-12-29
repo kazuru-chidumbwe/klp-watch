@@ -11,11 +11,10 @@ grep -q "^channel = \"$RUST_STABLE\"$" rust-toolchain.toml ||
 	fail "rust-toolchain.toml does not pin $RUST_STABLE (scripts/toolchain.env)"
 s=$(rustc --version)
 [[ $s == "rustc $RUST_STABLE "* ]] || fail "stable is $s, pinned $RUST_STABLE"
-n=$(rustup run "$RUST_EBPF_NIGHTLY" rustc --version) || fail "toolchain $RUST_EBPF_NIGHTLY is not installed"
-rustup component list --toolchain "$RUST_EBPF_NIGHTLY" --installed | grep -q '^rust-src' ||
-	fail "$RUST_EBPF_NIGHTLY has no rust-src"
-b=$(bpf-linker --version)
-[[ $b == *" $BPF_LINKER_VERSION"* ]] || fail "bpf-linker is $b, pinned $BPF_LINKER_VERSION"
+c=$("${KLPW_CLANG:-clang}" --version | head -1) || fail "clang is not installed"
+[[ $c == *"clang version $CLANG_MAJOR."* ]] || fail "clang is $c, pinned major version $CLANG_MAJOR"
+h=$(printf '#include <linux/types.h>\n#include <bpf/bpf_helpers.h>\n#include <bpf/libbpf_version.h>\nLIBBPF_MAJOR_VERSION.LIBBPF_MINOR_VERSION\n' |
+	"${KLPW_CLANG:-clang}" -E -P -xc - 2> /dev/null | tail -1 | tr -d ' ') || fail "libbpf's headers are not installed"
+[[ $h =~ ^[0-9]+\.[0-9]+$ ]] || fail "libbpf's headers are not installed"
 echo "stable    $s"
-echo "eBPF      $n ($RUST_EBPF_NIGHTLY)"
-echo "linker    $b"
+echo "eBPF      $c, libbpf headers $h"

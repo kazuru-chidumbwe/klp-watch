@@ -1,12 +1,11 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# sbom.sh OUTDIR: CycloneDX software bills of materials (JSON) for the release binary, made with cargo-cyclonedx
-# (version pinned in scripts/toolchain.env). Two files, because the binary holds two programs built separately:
-#   klp-watch-VERSION.cdx.json        user space: klp-watch with klp-watch-core, klp-watch-common and their crates
-#   klp-watch-VERSION-ebpf.cdx.json   the eBPF program embedded in it: klp-watch-ebpf and its crates
-# Each lists every dependency, not only the direct ones. The release workflow attaches both to the release and
-# attests them against the tarball. A BOM may carry a timestamp and a random serial number, so it is never put in the
+# sbom.sh OUTDIR: CycloneDX software bill of materials (JSON) for the release binary, made with cargo-cyclonedx
+# (version pinned in scripts/toolchain.env): klp-watch-VERSION.cdx.json, klp-watch with klp-watch-core,
+# klp-watch-common and every crate they use, direct or not. The eBPF programs embedded in the binary are C in this
+# repository (klp-watch/src/bpf) and use nothing but libbpf's headers. The release workflow attaches the file to the
+# release and attests it against the tarball. A BOM may carry a timestamp and a random serial number, so it is never put in the
 # tarball and is not part of the byte-for-byte reproducible set in SHA256SUMS; its checksums go in SHA256SUMS-sbom.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,5 +31,4 @@ EOF
 	cp "$f" "$2"
 }
 take klp-watch "$OUT/klp-watch-$V.cdx.json"
-take klp-watch-ebpf "$OUT/klp-watch-$V-ebpf.cdx.json"
-(cd "$OUT" && sha256sum "klp-watch-$V.cdx.json" "klp-watch-$V-ebpf.cdx.json" > SHA256SUMS-sbom)
+(cd "$OUT" && sha256sum "klp-watch-$V.cdx.json" > SHA256SUMS-sbom)

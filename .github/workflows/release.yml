@@ -2,8 +2,8 @@ name: release
 
 # A pushed tag vX.Y.Z builds the release here, with the tools pinned in scripts/toolchain.env: the tarball
 # (scripts/release.sh), the .deb and .rpm made from it (scripts/package.sh), the unit tests, and the packages
-# installed, run and removed in six distributions (scripts/check-packages.sh), and CycloneDX SBOMs (scripts/sbom.sh).
-# The tarball and both packages get GitHub build provenance attestations, and the SBOMs are attested against the
+# installed, run and removed in six distributions (scripts/check-packages.sh), and a CycloneDX SBOM (scripts/sbom.sh).
+# The tarball and both packages get GitHub build provenance attestations, and the SBOM is attested against the
 # tarball, so anyone can check where a file came from:
 #   gh attestation verify klp-watch-VERSION-x86_64-linux.tar.gz --repo kazuru-chidumbwe/klp-watch
 # Everything goes to a DRAFT release with its checksums. The kernel test suite then runs on that exact tarball in
@@ -29,14 +29,10 @@ jobs:
       - run: grep -E '^[A-Z0-9_]+=' scripts/toolchain.env >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: ${{ env.RUST_EBPF_NIGHTLY }}
-          components: rust-src
-      - uses: dtolnay/rust-toolchain@master
-        with:
           toolchain: ${{ env.RUST_STABLE }}
           targets: x86_64-unknown-linux-musl
       # No build cache: the release is built from nothing.
-      - name: Install bpf-linker, musl-tools and nfpm
+      - name: Install clang, libbpf's headers, musl-tools and nfpm
         run: scripts/ci-install-tools.sh
       - name: The tag names the version in Cargo.toml
         run: |
@@ -48,7 +44,7 @@ jobs:
       - run: scripts/release-in-container.sh "$RUNNER_TEMP/dist"
       - run: scripts/package.sh "$RUNNER_TEMP/dist/klp-watch-$V-x86_64-linux.tar.gz" "$RUNNER_TEMP/dist"
       - run: scripts/check-packages.sh "$RUNNER_TEMP/dist" "$V"
-      - name: SBOMs
+      - name: SBOM
         run: |
           cargo install --locked cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
           scripts/sbom.sh "$RUNNER_TEMP/dist"
@@ -62,10 +58,6 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-x86_64-linux.tar.gz
           sbom-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}.cdx.json
-      - uses: actions/attest-sbom@v4
-        with:
-          subject-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-x86_64-linux.tar.gz
-          sbom-path: ${{ runner.temp }}/dist/klp-watch-${{ env.V }}-ebpf.cdx.json
       - name: Draft release with every file and its checksum
         env:
           GH_TOKEN: ${{ github.token }}
@@ -76,4 +68,4 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes.md" \
             "klp-watch-$V-x86_64-linux.tar.gz" SHA256SUMS \
             "klp-watch_$V-1_amd64.deb" "klp-watch-$V-1.x86_64.rpm" SHA256SUMS-packages \
-            "klp-watch-$V.cdx.json" "klp-watch-$V-ebpf.cdx.json" SHA256SUMS-sbom
+            "klp-watch-$V.cdx.json" SHA256SUMS-sbom

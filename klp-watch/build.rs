@@ -16,6 +16,13 @@ fn main() {
         println!("cargo:rerun-if-changed={}", dir.join(f).display());
     }
 
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").expect("CARGO_CFG_TARGET_ARCH");
+    let regs = match arch.as_str() {
+        "x86_64" => "x86",
+        "aarch64" => "arm64",
+        _ => panic!("klp-watch's probes read x86-64 or arm64 registers, not those of {arch}"),
+    };
+
     let mut cmd = Command::new(&clang);
     cmd.args([
         "-O2",
@@ -25,16 +32,20 @@ fn main() {
         "-Werror",
         "-target",
         "bpf",
-        "-D__TARGET_ARCH_x86",
     ])
+    // The registers the probes read are those of the machine the binary is for.
+    .arg(format!("-D__TARGET_ARCH_{regs}"))
     // The object, and so the binary, must not depend on where the source was checked out.
     .arg(format!("-ffile-prefix-map={}=.", dir.display()))
     .arg("-I")
     .arg(&dir);
     // Debian and Ubuntu keep <asm/types.h>, which <linux/bpf.h> includes, in the multiarch directory, which clang
-    // does not search for the BPF target.
-    let multiarch = PathBuf::from("/usr/include/x86_64-linux-gnu");
-    if multiarch.is_dir() {
+    // does not search for the BPF target. It is the building machine's; the types are the same on both.
+    let multiarch = ["x86_64", "aarch64"]
+        .map(|a| PathBuf::from(format!("/usr/include/{a}-linux-gnu")))
+        .into_iter()
+        .find(|d| d.is_dir());
+    if let Some(multiarch) = multiarch {
         cmd.arg("-idirafter").arg(&multiarch);
     }
     cmd.arg("-c")

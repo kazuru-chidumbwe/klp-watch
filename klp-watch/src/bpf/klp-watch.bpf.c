@@ -12,21 +12,28 @@
 
 #include "klp-watch.h"
 
-#if !defined(__TARGET_ARCH_x86)
-#error "klp-watch's probes read x86-64 registers; build with -D__TARGET_ARCH_x86"
-#endif
-
 /*
- * The registers a kprobe sees on x86-64, in the kernel's order (arch/x86/include/asm/ptrace.h). This layout is
- * kernel ABI, the same as user_regs_struct, so it needs no relocation: the event programs run on kernels without
- * BTF too.
+ * The registers a kprobe sees, in the kernel's order (arch/x86/include/asm/ptrace.h, arch/arm64/include/asm/ptrace.h).
+ * On both architectures the part read here is kernel ABI, the same as the structure ptrace hands to user space, so it
+ * needs no relocation: the event programs run on kernels without BTF too.
  */
+#if defined(__TARGET_ARCH_x86)
 struct pt_regs {
 	unsigned long r15, r14, r13, r12, bp, bx, r11, r10, r9, r8, ax, cx, dx, si, di, orig_ax, ip, cs, flags, sp, ss;
 };
 #define ARG1(ctx) ((ctx)->di)
 #define ARG2(ctx) ((ctx)->si)
 #define RET(ctx) ((ctx)->ax)
+#elif defined(__TARGET_ARCH_arm64)
+struct pt_regs {
+	__u64 regs[31], sp, pc, pstate;
+};
+#define ARG1(ctx) ((ctx)->regs[0])
+#define ARG2(ctx) ((ctx)->regs[1])
+#define RET(ctx) ((ctx)->regs[0])
+#else
+#error "klp-watch's probes read x86-64 or arm64 registers; build with -D__TARGET_ARCH_x86 or -D__TARGET_ARCH_arm64"
+#endif
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
 

@@ -24,8 +24,7 @@ sha256sum --ignore-missing -c SHA256SUMS
 `sha256sum -c` must print `OK` for each file you downloaded; stop if it does not.
 
 Each release file also carries a build provenance attestation from the release workflow, and the
-release has CycloneDX SBOMs (`klp-watch-$V.cdx.json` for user space, `klp-watch-$V-ebpf.cdx.json` for the eBPF
-program), attested against the tarball. With the GitHub CLI, this checks that a file was built by this
+release has a CycloneDX SBOM (`klp-watch-$V.cdx.json`), attested against the tarball. With the GitHub CLI, this checks that a file was built by this
 repository's release workflow from the tagged commit:
 
 ```bash
