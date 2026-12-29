@@ -50,6 +50,15 @@ arguments and return values of thirteen probes on ten live patch functions, in t
 state, and the kernel verifies them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
 the first three rows still works there. `klp-watch doctor` says which applies on a host.
 
+## Known limits
+
+- When a held transition ends and its reverse starts at once, a scan of the tasks within the first tens of
+  milliseconds of the reverse can list tasks under the old direction. The transition records are not affected.
+- On mainline kernels before 5.16 the reason a task holds a transition is inferred, because
+  `klp_check_and_switch_task` does not exist there.
+- `doctor` reports BTF as not needed. The switch counts need it, and so does the `replaced` record on a kernel without
+  the sysfs `replace` attribute.
+
 ## Build
 
 Needs Linux 5.8 or later with `CONFIG_LIVEPATCH`, the Rust toolchains pinned in

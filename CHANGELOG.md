@@ -8,6 +8,10 @@
   freed and kept the old one. This caused every test-replaced failure the kernel suite showed at 0.4.4 and 0.4.5
   (twice on mainline 6.18.68, twice on Ubuntu 22.04): in each, the round before the report had read the new patch not
   yet enabled. A patch that became enabled between two rounds now keeps the list read last.
+- Known limits. When a held transition ends and its reverse starts at once, a scan that falls within the
+  first tens of milliseconds can list tasks under the old target (`blocked`), as in every release since 0.4.2. `doctor`
+  says that BTF is not needed; the switch counts and, without the sysfs `replace` attribute, the `replaced` record
+  need it.
 
 ## 0.4.5 (2026-12-18)
 
