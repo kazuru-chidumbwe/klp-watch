@@ -14,6 +14,8 @@ has shipped.
   kernel's start; .deb and .rpm packages; releases built by GitHub Actions from a tag with pinned toolchains, the
   same files from any build folder, build provenance attestations and CycloneDX SBOMs; the kernel suite in KVM
   guests in CI (one guest per push, all seven nightly and on tags).
+- 0.5.0: `cves` (which CVEs the live patches on a host are said to fix, and whether each patch is in force); the eBPF
+  programs in C, so klp-watch builds with stable Rust and clang; a container image of the release binary.
 
 ## What stays stable
 
@@ -33,11 +35,9 @@ and `doctor` are for people and may change in any release.
 
 1. **A public compatibility table.** The nightly kernel suite's results per distribution kernel, published.
 2. **More metrics.** Progress while a transition runs.
-3. **eBPF probes in C (libbpf, CO-RE).** User space stays in Rust; distributions can then build klp-watch with their
-   stable toolchains, and the patch name is read from the kernel's own records.
+3. **The patch name in kernel events**, read from the kernel's own records.
 4. **Package repositories.** Launchpad PPA, Fedora COPR, openSUSE OBS and the AUR, then the official archives.
-5. **Vendor coverage report.** The CVEs a vendor says its loaded live patches fix, read from the vendor's own tools,
-   always labelled as the vendor's statement.
+5. **More sources for `cves`.** Today it reads RPM changelogs and a mapping file.
 
 ## Later
 

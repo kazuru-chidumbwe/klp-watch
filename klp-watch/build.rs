@@ -25,13 +25,7 @@ fn main() {
 
     let mut cmd = Command::new(&clang);
     cmd.args([
-        "-O2",
-        "-g",
-        "-mcpu=v2",
-        "-Wall",
-        "-Werror",
-        "-target",
-        "bpf",
+        "-O2", "-g", "-mcpu=v2", "-Wall", "-Werror", "-target", "bpf",
     ])
     // The registers the probes read are those of the machine the binary is for.
     .arg(format!("-D__TARGET_ARCH_{regs}"))

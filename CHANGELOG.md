@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- `klp-watch cves` (new): the CVEs the live patches on this host are said to fix, and for each whether its patch is in
+  force: enabled, with its transition completed. The list is the packager's, from the changelogs of the RPM packages
+  that installed the modules, or yours, from a mapping file; the state is the kernel's. It needs no root and no eBPF.
+  Exit status 0 when every listed CVE has a patch in force, 1 when one has none, 3 when nothing lists any.
+  See `docs/cves.md`.
+- The eBPF programs are written in C (`klp-watch/src/bpf`) and built with clang and libbpf's headers. Building klp-watch
+  no longer needs a nightly Rust toolchain, `rust-src` or bpf-linker. The programs, their maps and what they report are
+  unchanged: the new kernel test `test-two-builds` runs this build and the 0.4.6 binary on the same transitions and
+  compares every event, thread, argument and count, and each holder the kernel names. The release SBOM is now one file,
+  because the eBPF programs use no crates.
+- A container image of the release binary: `scripts/build-container.sh` makes it from the release tarball, so it runs the
+  same bytes as the packages.
+
 ## 0.4.6 (2026-12-18)
 
 - `replaced`: a cumulative patch whose whole transition fell between two status rounds no longer reports that it

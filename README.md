@@ -14,12 +14,13 @@ The commands:
 | `klp-watch agent` | an always-on service: alerts in the journal, Prometheus metrics, webhooks (Slack, Teams, any JSON endpoint) and mail | root for eBPF; falls back to polling sysfs |
 | `klp-watch` | a trace: one JSON line per live patch event, for debugging a transition | root |
 | `klp-watch doctor` | what works on this kernel and why not, before you choose one of the above | root to attach the probes |
+| `klp-watch cves` | the CVEs the live patches on this host are said to fix, and whether each patch is in force; see [`docs/cves.md`](docs/cves.md) | no root, no eBPF |
 
 Install: one statically linked x86_64 binary with its man page and systemd units, the same on every distribution;
 see [`docs/install.md`](docs/install.md). Prometheus alert rules, a Grafana dashboard, Wazuh rules and a logrotate
 file are in [`contrib/`](contrib). To build from source, see [Build](#build).
 
-It is written in Rust with [Aya](https://aya-rs.dev).
+User space is written in Rust with [Aya](https://aya-rs.dev), the eBPF programs in C with libbpf's headers.
 
 How a live patch transition works, what holds one up, and how klp-watch watches it:
 [Watching Linux live patch transitions with eBPF](https://kazuru.hashnode.dev/watching-linux-live-patch-transitions-with-ebpf).
@@ -373,7 +374,6 @@ interface, so klp-watch does not see Ksplice updates.
 ## Not yet
 
 - The patch name inside kernel events (today it comes from the `sysfs` and `blocked` lines).
-- eBPF probes in C (CO-RE), so distributions can build with their stable toolchains.
 
 The order of the work is in [`ROADMAP.md`](ROADMAP.md). To report a bug or a kernel result, or to send a change, see
 [`CONTRIBUTING.md`](CONTRIBUTING.md); security problems go through [`SECURITY.md`](SECURITY.md).

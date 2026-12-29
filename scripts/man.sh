@@ -33,6 +33,9 @@ klp-watch \\- watch Linux kernel live patches
 .br
 .B klp-watch doctor
 .RI [ options ]
+.br
+.B klp-watch cves
+.RI [ options ]
 .SH DESCRIPTION
 klp-watch reports which kernel live patches are loaded and enabled, whether a patch finished applying, which
 tasks hold a transition up and where they sleep, and when a patch fails to enable, is forced, stalls, or is
@@ -47,11 +50,14 @@ sysfs otherwise.
 with no command traces live patch events as JSON lines.
 .B doctor
 says what works on this kernel and why not.
+.B cves
+lists the CVEs the live patches on the host are said to fix, and whether each patch is in force.
 EOF
 section "TRACE"
 section "STATUS" status
 section "AGENT" agent
 section "DOCTOR" doctor
+section "CVES" cves
 cat <<'EOF'
 .SH FILES
 .TP

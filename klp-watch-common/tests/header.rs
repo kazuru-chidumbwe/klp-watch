@@ -2,8 +2,9 @@
 //! The C header of the eBPF programs (klp-watch/src/bpf/klp-watch.h) and this crate define the same constants and
 //! layouts. This test reads every number the header defines and compares it with the Rust side, both ways.
 
-use klp_watch_common::*;
 use std::collections::BTreeMap;
+
+use klp_watch_common::*;
 
 fn header() -> BTreeMap<String, u64> {
     let path = concat!(
