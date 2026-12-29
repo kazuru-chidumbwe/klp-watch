@@ -49,13 +49,16 @@ unload_mod $BUSY
 sleep 1
 stop_other
 watch_stop
-out=$(python3 - "$KLPW_WORK/watch.jsonl" "$KLPW_WORK/other.jsonl" 2>&1 <<'EOF'
+# A busy task can switch itself where the kernel has the Linux 6.4 change, and is then seldom found running by a check.
+self_switch=0; grep -q ' __klp_sched_try_switch$' /proc/kallsyms && self_switch=1
+out=$(python3 - "$KLPW_WORK/watch.jsonl" "$KLPW_WORK/other.jsonl" $self_switch 2>&1 <<'EOF'
 import json, sys
 def read(f):
     rs = [json.loads(l) for l in open(f) if l.startswith("{")]
     klp = [r for r in rs if r["event"] == "klp"]
     ev = [{k: v for k, v in r.items() if k not in ("ts_ns", "wall_ns")} for r in klp]
-    busy = {(b.get("tid"), b.get("function")) for r in rs if r["event"] == "blocked" for b in (r.get("tasks") or [r]) if b.get("function")}
+    held = [(t["tid"], t["hold"]) for r in rs if r["event"] == "blocked" for t in r["tasks"] if t.get("hold")]
+    busy = {(tid, h.get("reason"), h["function"], h.get("source")) for tid, h in held if h.get("function")}
     return ev, [r["ts_ns"] for r in klp], busy
 (a, ta, ba), (b, tb, bb) = read(sys.argv[1]), read(sys.argv[2])
 if len(a) != len(b):
@@ -70,8 +73,10 @@ def walk(d, p=""):
     for k, v in d.items():
         walk(v, p + k + ".") if isinstance(v, dict) else flat.__setitem__(p + k, v)
 walk(last)
-if len(a) < 200 or n < 50 or not flat.get("running") or not flat.get("sleeping"):
+if len(a) < 200 or n < 50 or not flat.get("sleeping") or not (flat.get("running") or sys.argv[3] == "1"):
     sys.exit(f"two-builds: premise: {len(a)} events, {n} with verdict counts, totals {flat}")
+if not ba:
+    sys.exit("two-builds: premise: no holder named with its function")
 if ba != bb:
     sys.exit(f"two-builds: held by {sorted(ba, key=str)} against {sorted(bb, key=str)}")
 d = sorted(abs(x - y) for x, y in zip(ta, tb))
