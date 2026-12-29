@@ -6,14 +6,20 @@ use klp_watch_common::*;
 use std::collections::BTreeMap;
 
 fn header() -> BTreeMap<String, u64> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../klp-watch/src/bpf/klp-watch.h");
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../klp-watch/src/bpf/klp-watch.h"
+    );
     let text = std::fs::read_to_string(path).expect(path);
     text.lines()
         .filter_map(|l| {
             let mut w = l.strip_prefix("#define KLPW_")?.splitn(2, ' ');
             let name = w.next()?.to_string();
             let value = w.next()?.trim().trim_matches(['(', ')']);
-            let n = value.split('*').map(|v| v.trim().parse::<u64>().expect(l)).product();
+            let n = value
+                .split('*')
+                .map(|v| v.trim().parse::<u64>().expect(l))
+                .product();
             Some((name, n))
         })
         .collect()
@@ -26,7 +32,10 @@ fn header_and_crate_agree() {
         ("KIND_ENABLE_PATCH_RET", kind::ENABLE_PATCH_RET as u64),
         ("KIND_INIT_TRANSITION", kind::INIT_TRANSITION as u64),
         ("KIND_START_TRANSITION", kind::START_TRANSITION as u64),
-        ("KIND_TRY_COMPLETE_TRANSITION", kind::TRY_COMPLETE_TRANSITION as u64),
+        (
+            "KIND_TRY_COMPLETE_TRANSITION",
+            kind::TRY_COMPLETE_TRANSITION as u64,
+        ),
         ("KIND_COMPLETE_TRANSITION", kind::COMPLETE_TRANSITION as u64),
         ("KIND_FORCE_TRANSITION", kind::FORCE_TRANSITION as u64),
         ("KIND_REVERSE_TRANSITION", kind::REVERSE_TRANSITION as u64),

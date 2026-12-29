@@ -7,7 +7,8 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
-    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src/bpf");
+    let dir =
+        PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src/bpf");
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("klp-watch");
     let clang = env::var("KLPW_CLANG").unwrap_or_else(|_| "clang".to_string());
     println!("cargo:rerun-if-env-changed=KLPW_CLANG");
@@ -16,21 +17,35 @@ fn main() {
     }
 
     let mut cmd = Command::new(&clang);
-    cmd.args(["-O2", "-g", "-mcpu=v2", "-Wall", "-Werror", "-target", "bpf", "-D__TARGET_ARCH_x86"])
-        // The object, and so the binary, must not depend on where the source was checked out.
-        .arg(format!("-ffile-prefix-map={}=.", dir.display()))
-        .arg("-I")
-        .arg(&dir);
+    cmd.args([
+        "-O2",
+        "-g",
+        "-mcpu=v2",
+        "-Wall",
+        "-Werror",
+        "-target",
+        "bpf",
+        "-D__TARGET_ARCH_x86",
+    ])
+    // The object, and so the binary, must not depend on where the source was checked out.
+    .arg(format!("-ffile-prefix-map={}=.", dir.display()))
+    .arg("-I")
+    .arg(&dir);
     // Debian and Ubuntu keep <asm/types.h>, which <linux/bpf.h> includes, in the multiarch directory, which clang
     // does not search for the BPF target.
     let multiarch = PathBuf::from("/usr/include/x86_64-linux-gnu");
     if multiarch.is_dir() {
         cmd.arg("-idirafter").arg(&multiarch);
     }
-    cmd.arg("-c").arg(dir.join("klp-watch.bpf.c")).arg("-o").arg(&out);
+    cmd.arg("-c")
+        .arg(dir.join("klp-watch.bpf.c"))
+        .arg("-o")
+        .arg(&out);
 
     let status = cmd.status().unwrap_or_else(|e| {
-        panic!("cannot run {clang} to build the eBPF programs ({e}); install clang or set KLPW_CLANG")
+        panic!(
+            "cannot run {clang} to build the eBPF programs ({e}); install clang or set KLPW_CLANG"
+        )
     });
     assert!(
         status.success(),
