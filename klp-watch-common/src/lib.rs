@@ -1,6 +1,7 @@
 #![no_std]
-//! Types shared by the eBPF program and user space. The probe table below is the only list of
-//! probed kernel functions; both sides index it by `Event::kind`.
+//! Types shared with the eBPF programs (klp-watch/src/bpf/klp-watch.bpf.c, whose header klp-watch.h defines the
+//! same layouts in C; tests/header.rs checks that the two agree). The probe table below is the only list of probed
+//! kernel functions; both sides index it by `Event::kind`.
 
 /// Event kinds, one per entry of [`PROBES`], in table order.
 pub mod kind {
@@ -159,6 +160,9 @@ pub struct Event {
 
 /// The record size both sides agree on. A change here is a change of the ring buffer format.
 pub const EVENT_SIZE: usize = 48;
+
+/// Bytes in the `EVENTS` ring buffer.
+pub const RING_BYTES: usize = 256 * 1024;
 const _: () = assert!(core::mem::size_of::<Event>() == EVENT_SIZE);
 
 /// Index of the per-CPU drop counter in the `DROPS` map.
@@ -317,7 +321,7 @@ const _: () = {
 };
 
 /// Kernel structure offsets user space reads from BTF and hands to the eBPF program in the `OFFSETS` map. The
-/// program is built without CO-RE relocations, so it cannot find a field by name itself.
+/// eBPF programs carry no CO-RE relocations, so they load on a kernel without BTF too, where the entries stay 0.
 pub mod offset {
     /// Byte offset of `pid` (the thread id) in `struct task_struct`.
     pub const TASK_PID: u32 = 0;

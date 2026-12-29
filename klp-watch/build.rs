@@ -1,53 +1,39 @@
-use anyhow::{Context as _, anyhow};
-use aya_build::Toolchain;
+//! Compile the eBPF programs (src/bpf/klp-watch.bpf.c) with clang into $OUT_DIR/klp-watch, which main.rs embeds.
+//!
+//! Needs clang with the BPF target, libbpf's headers (<bpf/bpf_helpers.h>, from libbpf-dev or libbpf-devel), and the
+//! kernel's UAPI headers (<linux/bpf.h>, from linux-libc-dev or kernel-headers). KLPW_CLANG names another clang;
+//! scripts/toolchain.env pins the one releases use.
 
-fn main() -> anyhow::Result<()> {
-    let cargo_metadata::Metadata { packages, .. } = cargo_metadata::MetadataCommand::new()
-        .no_deps()
-        .exec()
-        .context("MetadataCommand::exec")?;
-    let ebpf_package = packages
-        .into_iter()
-        .find(|cargo_metadata::Package { name, .. }| name.as_str() == "klp-watch-ebpf")
-        .ok_or_else(|| anyhow!("klp-watch-ebpf package not found"))?;
-    let cargo_metadata::Package {
-        name,
-        manifest_path,
-        ..
-    } = ebpf_package;
-    let ebpf_package = aya_build::Package {
-        name: name.as_str(),
-        root_dir: manifest_path
-            .parent()
-            .ok_or_else(|| anyhow!("no parent for {manifest_path}"))?
-            .as_str(),
-        ..Default::default()
-    };
-    let nightly = ebpf_toolchain()?;
-    // The eBPF object's BTF line information names its source files, so a plain build carries this checkout's
-    // absolute path and two builds of one commit in two folders differ. Cargo's trim-paths (unstable, and the eBPF
-    // build runs on the pinned nightly) records paths relative to the package, the registry and the sysroot
-    // instead. aya-build passes its own rustflags but keeps the environment, so the setting goes through it.
-    // SAFETY: the build script has a single thread at this point.
-    unsafe {
-        std::env::set_var("CARGO_UNSTABLE_TRIM_PATHS", "true");
-        std::env::set_var("CARGO_PROFILE_RELEASE_TRIM_PATHS", "all");
-    }
-    aya_build::build_ebpf([ebpf_package], Toolchain::Custom(&nightly))
-}
+use std::{env, path::PathBuf, process::Command};
 
-/// The nightly that builds the eBPF object: RUST_EBPF_NIGHTLY in scripts/toolchain.env, so every build uses the
-/// pinned one. KLPW_EBPF_TOOLCHAIN overrides it for a one-off build with another nightly.
-fn ebpf_toolchain() -> anyhow::Result<String> {
-    println!("cargo:rerun-if-env-changed=KLPW_EBPF_TOOLCHAIN");
-    if let Ok(t) = std::env::var("KLPW_EBPF_TOOLCHAIN") {
-        return Ok(t);
+fn main() {
+    let dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("src/bpf");
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR")).join("klp-watch");
+    let clang = env::var("KLPW_CLANG").unwrap_or_else(|_| "clang".to_string());
+    println!("cargo:rerun-if-env-changed=KLPW_CLANG");
+    for f in ["klp-watch.bpf.c", "klp-watch.h"] {
+        println!("cargo:rerun-if-changed={}", dir.join(f).display());
     }
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../scripts/toolchain.env");
-    println!("cargo:rerun-if-changed={path}");
-    let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
-    text.lines()
-        .find_map(|l| l.strip_prefix("RUST_EBPF_NIGHTLY="))
-        .map(|v| v.trim().to_string())
-        .ok_or_else(|| anyhow!("no RUST_EBPF_NIGHTLY in {path}"))
+
+    let mut cmd = Command::new(&clang);
+    cmd.args(["-O2", "-g", "-mcpu=v2", "-Wall", "-Werror", "-target", "bpf", "-D__TARGET_ARCH_x86"])
+        // The object, and so the binary, must not depend on where the source was checked out.
+        .arg(format!("-ffile-prefix-map={}=.", dir.display()))
+        .arg("-I")
+        .arg(&dir);
+    // Debian and Ubuntu keep <asm/types.h>, which <linux/bpf.h> includes, in the multiarch directory, which clang
+    // does not search for the BPF target.
+    let multiarch = PathBuf::from("/usr/include/x86_64-linux-gnu");
+    if multiarch.is_dir() {
+        cmd.arg("-idirafter").arg(&multiarch);
+    }
+    cmd.arg("-c").arg(dir.join("klp-watch.bpf.c")).arg("-o").arg(&out);
+
+    let status = cmd.status().unwrap_or_else(|e| {
+        panic!("cannot run {clang} to build the eBPF programs ({e}); install clang or set KLPW_CLANG")
+    });
+    assert!(
+        status.success(),
+        "{clang} failed to build src/bpf/klp-watch.bpf.c; it needs libbpf's headers (libbpf-dev or libbpf-devel)"
+    );
 }
