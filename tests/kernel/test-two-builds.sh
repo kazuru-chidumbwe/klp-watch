@@ -75,10 +75,10 @@ def walk(d, p=""):
 walk(last)
 if len(a) < 200 or n < 50 or not flat.get("sleeping") or not (flat.get("running") or sys.argv[3] == "1"):
     sys.exit(f"two-builds: premise: {len(a)} events, {n} with verdict counts, totals {flat}")
-if not ba:
-    sys.exit("two-builds: premise: no holder named with its function")
 if ba != bb:
     sys.exit(f"two-builds: held by {sorted(ba, key=str)} against {sorted(bb, key=str)}")
+if not ba:
+    sys.exit("two-builds: premise: no holder named with its function")
 d = sorted(abs(x - y) for x, y in zip(ta, tb))
 print(f"{len(a)} events equal, {n} with verdict counts; named holders {len(ba)}; times differ by median {d[len(d) // 2]} ns, at most {d[-1]} ns; totals {flat}")
 EOF
