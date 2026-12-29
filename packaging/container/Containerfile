@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# The klp-watch image: the statically linked release binary and the licences, nothing else. scripts/build-container.sh
+# fills the build context from a release tarball, so the image runs the same bytes as the .deb, the .rpm and the tarball.
+FROM scratch
+COPY klp-watch /usr/bin/klp-watch
+COPY LICENSE* /licenses/
+ENTRYPOINT ["/usr/bin/klp-watch"]
+CMD ["agent"]
