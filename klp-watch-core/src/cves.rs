@@ -251,12 +251,18 @@ mod tests {
         let t = "- fix {CVE-0000-0001} (CVE-0000-12345), XCVE-0000-0002 CVE-00-0003 CVE-0000-004 CVE-0000-0005é";
         let got: Vec<String> = ids(t).into_iter().collect();
         assert_eq!(got, ["CVE-0000-0001", "CVE-0000-0005", "CVE-0000-12345"]);
-        assert!(ids("CVE-").is_empty() && ids("CVE-0000").is_empty() && ids("CVE-0000-").is_empty());
+        assert!(
+            ids("CVE-").is_empty() && ids("CVE-0000").is_empty() && ids("CVE-0000-").is_empty()
+        );
     }
 
     #[test]
     fn map_joins_lines_and_names_a_bad_one() {
-        let m = parse_map("# c\na-b CVE-0000-0001\n\na_b CVE-0000-0002,CVE-0000-0001 # x\n", "f").unwrap();
+        let m = parse_map(
+            "# c\na-b CVE-0000-0001\n\na_b CVE-0000-0002,CVE-0000-0001 # x\n",
+            "f",
+        )
+        .unwrap();
         assert_eq!(m.len(), 1);
         assert_eq!((m[0].module.as_str(), m[0].cves.len()), ("a_b", 2));
         assert_eq!(
@@ -279,12 +285,19 @@ mod tests {
             "k".into(),
             0,
             &claims,
-            &[patch("old", off, off), patch("new", on, off), patch("other", on, off)],
+            &[
+                patch("old", off, off),
+                patch("new", on, off),
+                patch("other", on, off),
+            ],
         );
         assert_eq!(r.not_in_force, ["CVE-0000-0002", "CVE-0000-0003"]);
         assert_eq!(r.patches_without_cves, ["other"]);
         assert_eq!(r.exit_code(), 1);
-        assert!(r.text().contains("1 of 3 listed CVEs have a patch in force."));
+        assert!(
+            r.text()
+                .contains("1 of 3 listed CVEs have a patch in force.")
+        );
         // The same patch while its transition runs.
         let r = join("k".into(), 0, &claims[1..2], &[patch("new", on, on)]);
         assert_eq!((r.rows[0].state, r.exit_code()), (State::Applying, 1));

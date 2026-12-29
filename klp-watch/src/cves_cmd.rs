@@ -53,7 +53,11 @@ fn installed(release: &str) -> BTreeMap<String, PathBuf> {
 }
 
 fn rpm(args: &[&std::ffi::OsStr]) -> Option<String> {
-    let o = Command::new("rpm").args(args).env("LC_ALL", "C").output().ok()?;
+    let o = Command::new("rpm")
+        .args(args)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
     o.status
         .success()
         .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
