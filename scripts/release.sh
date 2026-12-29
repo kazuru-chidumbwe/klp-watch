@@ -37,7 +37,7 @@ export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 export RUSTFLAGS="--remap-path-prefix=$PWD=/klp-watch --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
 TOOLS=$(scripts/check-toolchain.sh)
 
-cargo build --release --target "$T"
+cargo build --release --locked --target "$T"
 BIN=${CARGO_TARGET_DIR:-target}/$T/release/klp-watch
 if readelf -lW "$BIN" | grep -q 'Requesting program interpreter'; then
 	echo "release.sh: $BIN is dynamically linked" >&2; exit 1
