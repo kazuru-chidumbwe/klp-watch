@@ -27,6 +27,7 @@ use tokio::{
 };
 
 mod agent_cmd;
+mod cves_cmd;
 mod doctor_cmd;
 mod status_cmd;
 
@@ -48,6 +49,7 @@ Usage: klp-watch [--poll-ms N] [--blocked-after-ms N] [--stacks]
        klp-watch status [--json | --nagios] ...   one-shot report, no root (see klp-watch status --help)
        klp-watch agent [...]                       always-on service with alerts (see klp-watch agent --help)
        klp-watch doctor [--json]                   what works on this kernel, and why not
+       klp-watch cves [--json] [--map FILE]        listed CVEs whose patch is in force, no root
 
   --poll-ms N           how often to read sysfs and task states (default 1000)
   --blocked-after-ms N  report blocking tasks once a transition has run this long (default 2000)
@@ -515,6 +517,13 @@ async fn main() -> anyhow::Result<()> {
         Some("doctor") => {
             let code = doctor_cmd::run(&args[1..]).unwrap_or_else(|e| {
                 eprintln!("klp-watch doctor: {e}");
+                3
+            });
+            std::process::exit(code);
+        }
+        Some("cves") => {
+            let code = cves_cmd::run(&args[1..]).unwrap_or_else(|e| {
+                eprintln!("klp-watch cves: {e}");
                 3
             });
             std::process::exit(code);

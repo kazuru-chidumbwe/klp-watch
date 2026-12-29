@@ -5,6 +5,7 @@
 pub mod agent;
 pub mod btf;
 pub mod clock;
+pub mod cves;
 pub mod doctor;
 pub mod jsonlog;
 pub mod notify;
