@@ -7,7 +7,6 @@ on:
   # the hour, when GitHub may delay or drop scheduled runs.
   schedule:
     - cron: "23 2 * * *"
-    - cron: "53 6 9 12 *"   # one-off check that the schedule fires; removed once it has
   workflow_dispatch:
 
 permissions:

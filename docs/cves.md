@@ -53,5 +53,7 @@ A loaded patch that no source covers is named at the end of the report, never le
 
 ## Limits
 
+- The list goes with its source. When the package that lists a patch's CVEs is removed while the patch is still in force,
+  the CVEs are no longer listed; the report then names the patch as one that no source covers.
 - A forced transition also reads as completed in sysfs. The agent, with eBPF, reports it as forced.
 - Whether the patched code is the fix the CVE needs is outside what klp-watch can see.

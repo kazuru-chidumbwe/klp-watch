@@ -236,8 +236,11 @@ wrong source of a switch, were both caught by `test-two-builds`.
 
 `klp-watch cves` on openSUSE Leap 15.6 with SUSE's public live patch for 6.4.0-150600.20: it reported the patch in
 force, then loaded but disabled, then not loaded, as sysfs and the module list showed, and said that no source lists a
-CVE for it, because the package's changelog names none. Reading CVE ids from a changelog was tested with a package made
-for the test. A vendor package that lists CVEs has not been tested yet.
+CVE for it, because the package's changelog names none.
+
+On RHEL 9 with a live patch package whose changelog names CVEs, read every second: the view listed every CVE of the
+version in force, except after the package was removed (see `docs/cves.md`), and it never showed a CVE as in force for
+more than 1 s while the kernel log said that it was not.
 
 ### Container image
 
