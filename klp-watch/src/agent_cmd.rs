@@ -656,7 +656,9 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
 
     let mut snapshot = Snapshot::new();
     let mut tramp = TrampolineCheck::new(klp_watch_core::doctor::trampoline_effect(Path::new("/")));
-    check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
+    check_sysfs(&mut snapshot, &mut tramp, &mut |_| {}, &mut |r: &Record| {
+        out.emit(r)
+    });
     let mut alerts = AlertTracker::new();
     let mut clock = Clock::resume(o.state.clone(), o.stall_after);
     let mut gate = TextfileGate::default();
@@ -694,10 +696,21 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
                 let mut guard = guard?;
                 drain(guard.get_inner_mut(), verdicts.as_ref(), &mut events, &mut malformed, &mut |r: &Record| out.emit(r));
                 guard.clear_ready();
-                check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
+                let mut waiting = |out: &mut dyn FnMut(&Record)| {
+                    if let Some(t) = tracer.as_mut() {
+                        drain(t.fd.get_mut(), verdicts.as_ref(), &mut events, &mut malformed, out);
+                    }
+                };
+                check_sysfs(&mut snapshot, &mut tramp, &mut waiting, &mut |r: &Record| out.emit(r));
             }
             _ = tick.tick() => {
-                check_sysfs(&mut snapshot, &mut tramp, &mut |r: &Record| out.emit(r));
+                let mut waiting = |out: &mut dyn FnMut(&Record)| {
+                    if let Some(t) = tracer.as_mut() {
+                        drain(t.fd.get_mut(), verdicts.as_ref(), &mut events, &mut malformed, out);
+                    }
+                };
+                waiting(&mut |r: &Record| out.emit(r));
+                check_sysfs(&mut snapshot, &mut tramp, &mut waiting, &mut |r: &Record| out.emit(r));
                 let transition = snapshot
                     .iter()
                     .find(|(_, s)| s.in_transition())
@@ -742,6 +755,8 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
             }
             _ = status_tick.tick() => {
                 if let Some(t) = tracer.as_mut() {
+                    // Before the round's scan, so the thread enabling a patch is known (tasks::in_enable).
+                    drain(t.fd.get_mut(), verdicts.as_ref(), &mut events, &mut malformed, &mut |r: &Record| out.emit(r));
                     let d = t.dropped();
                     out.counters.ring_drops = d.value;
                     out.counters.ring_drops_read_errors = d.read_errors;

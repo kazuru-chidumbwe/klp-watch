@@ -9,7 +9,7 @@ use aya::{
     programs::KProbe,
 };
 use klp_watch_common::{
-    CLOSE_COUNTS, DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, offset,
+    CLOSE_COUNTS, DROPS_INDEX, HOLD_PROBES, HoldEntry, PROBES, Probe, SWITCH_PROBES, kind, offset,
     switch, verdict,
 };
 use klp_watch_core::{
@@ -150,9 +150,18 @@ fn kallsyms_shows_no_trampoline() -> bool {
     }
 }
 
+/// Where records go.
+type Emit<'a> = &'a mut dyn FnMut(&Record);
+
 /// A record for each patch whose state in sysfs changed since `last`, then one for the tasks under a BPF trampoline
-/// at that moment, if any (`tasks::TrampolineCheck`).
-fn check_sysfs(last: &mut Snapshot, tramp: &mut TrampolineCheck, out: &mut dyn FnMut(&Record)) {
+/// at that moment, if any (`tasks::TrampolineCheck`). `events` passes on the probe events that wait: it runs after sysfs
+/// was read and before any stack is, so the thread that is enabling a patch seen here is known (`tasks::in_enable`).
+fn check_sysfs(
+    last: &mut Snapshot,
+    tramp: &mut TrampolineCheck,
+    events: &mut dyn FnMut(Emit),
+    out: &mut dyn FnMut(&Record),
+) {
     let now = sysfs::read(Path::new(SYSFS)).unwrap_or_default();
     if now == *last {
         return;
@@ -177,6 +186,7 @@ fn check_sysfs(last: &mut Snapshot, tramp: &mut TrampolineCheck, out: &mut dyn F
         });
     }
     *last = now;
+    events(out);
     if let Some(r) = tramp.check(changed, wall_ns, under_trampoline) {
         out(&r);
     }
@@ -197,6 +207,11 @@ fn drain(
         match record::decode(&item) {
             Some(ev) => {
                 *events += 1;
+                match ev.kind {
+                    kind::ENABLE_PATCH => tasks::in_enable(ev.tid, true),
+                    kind::ENABLE_PATCH_RET => tasks::in_enable(ev.tid, false),
+                    _ => {}
+                }
                 let mut r = record::from_event(&ev, offset);
                 if record::takes_checks(ev.kind)
                     && let Record::Klp { checks, .. } = &mut r
@@ -561,7 +576,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut snapshot = Snapshot::new();
     let mut tramp = TrampolineCheck::new(doctor::trampoline_effect(Path::new("/")));
-    check_sysfs(&mut snapshot, &mut tramp, &mut out);
+    check_sysfs(&mut snapshot, &mut tramp, &mut |_| {}, &mut out);
 
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut sigterm = signal(SignalKind::terminate())?;
@@ -579,10 +594,17 @@ async fn main() -> anyhow::Result<()> {
                 drain(guard.get_inner_mut(), verdicts.as_ref(), &mut events, &mut malformed, &mut out);
                 guard.clear_ready();
                 // A transition step changes sysfs; record the change next to the event.
-                check_sysfs(&mut snapshot, &mut tramp, &mut out);
+                let mut waiting = |out: &mut dyn FnMut(&Record)| {
+                    drain(tracer.fd.get_mut(), verdicts.as_ref(), &mut events, &mut malformed, out);
+                };
+                check_sysfs(&mut snapshot, &mut tramp, &mut waiting, &mut out);
             }
             _ = tick.tick() => {
-                check_sysfs(&mut snapshot, &mut tramp, &mut out);
+                let mut waiting = |out: &mut dyn FnMut(&Record)| {
+                    drain(tracer.fd.get_mut(), verdicts.as_ref(), &mut events, &mut malformed, out);
+                };
+                waiting(&mut out);
+                check_sysfs(&mut snapshot, &mut tramp, &mut waiting, &mut out);
                 let transition = snapshot
                     .iter()
                     .find(|(_, s)| s.in_transition())
@@ -626,7 +648,7 @@ async fn main() -> anyhow::Result<()> {
         &mut malformed,
         &mut out,
     );
-    check_sysfs(&mut snapshot, &mut tramp, &mut out);
+    check_sysfs(&mut snapshot, &mut tramp, &mut |_| {}, &mut out);
     let d = tracer.dropped();
     out(&Record::Stop {
         wall_ns: wall_now(),

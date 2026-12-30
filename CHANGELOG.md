@@ -14,6 +14,13 @@
   unchanged: the new kernel test `test-two-builds` runs this build and the 0.4.6 binary on the same transitions and
   compares every event, thread, argument and count, and each holder the kernel names. The release SBOM is now one file,
   because the eBPF programs use no crates.
+- The stack of the thread that is enabling a patch is no longer read. klp-watch's return probe on `klp_enable_patch` is
+  on that thread's stack for the whole call, and the thread sleeps and wakes in it. Since 0.4.3 the stack was read only
+  when the thread's state was not running, but it could start running between the two reads, which trips the kernel
+  warning in `rethook_find_ret_addr` (Linux 5.17 to 6.x) and panics a host with `panic_on_warn` set. Seen once in 50
+  boots with a vendor patch on Ubuntu 24.04, whose enable took half a second. The probe events that wait are now read
+  before any stack is. A thread caught in the same instant inside another function with a return probe, which it
+  leaves within microseconds or which another tool probes, can still trip the warning.
 - A container image of the release binary: `scripts/build-container.sh` makes it from the release tarball, so it runs the
   same bytes as the packages. See `docs/container.md`.
 

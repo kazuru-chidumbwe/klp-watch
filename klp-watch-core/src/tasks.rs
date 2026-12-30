@@ -209,12 +209,11 @@ pub fn explain(tasks: &mut [Task], patch: &str, patched: &[String]) {
 pub fn explain_from_proc(proc_root: &Path, tasks: &mut [Task], patch: &str, patched: &[String]) {
     for t in tasks.iter_mut().filter(|t| t.hold.is_none()) {
         let read = (t.stack.is_none() && t.run_state != "R").then(|| {
-            read_stack(
+            read_stack_unless_running(
                 &proc_root
                     .join(t.pid.to_string())
                     .join("task")
-                    .join(t.tid.to_string())
-                    .join("stack"),
+                    .join(t.tid.to_string()),
             )
         });
         let hold = match read.flatten() {
@@ -257,12 +256,39 @@ fn read_trim(p: &Path) -> Option<String> {
     fs::read_to_string(p).ok().map(|s| s.trim().to_string())
 }
 
-/// The stack of the thread in `dir` (/proc/<pid>/task/<tid>), unless the thread is running. Reading a running
-/// task's stack while it is inside a function with a return probe trips a kernel warning on Linux 5.17 to 6.x
-/// (`rethook_find_ret_addr`), and a host with `panic_on_warn` set panics; the unwind of a running task is not
-/// reliable anyway. The state is read just before the stack, so a task that starts running between the two reads
-/// can still be read.
+/// The threads inside `klp_enable_patch`, from its two probes (see [`in_enable`]).
+static ENABLING: std::sync::Mutex<std::collections::BTreeSet<u32>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Note that thread `tid` entered `klp_enable_patch` (`inside` true) or returned from it. The stack of a thread inside
+/// it is never read: klp-watch's own return probe is on that thread's stack for the whole call, which can take half a
+/// second, and the thread sleeps and wakes in it, so a check of its state does not make the read safe
+/// ([`read_stack_unless_running`]). When the return event is lost, the thread's stack stays unread, which costs a
+/// frame in a report and nothing else.
+pub fn in_enable(tid: u32, inside: bool) {
+    let mut set = ENABLING.lock().unwrap_or_else(|e| e.into_inner());
+    if inside {
+        set.insert(tid);
+    } else {
+        set.remove(&tid);
+    }
+}
+
+/// The stack of the thread in `dir` (/proc/<pid>/task/<tid>), unless the thread is running or inside
+/// `klp_enable_patch` ([`in_enable`]). Reading a running task's stack while it is inside a function with a return probe
+/// trips a kernel warning on Linux 5.17 to 6.x (`rethook_find_ret_addr`), and a host with `panic_on_warn` set panics;
+/// the unwind of a running task is not reliable anyway. The state is read just before the stack, so a task in another
+/// function with a return probe that starts running between the two reads can still be read.
 fn read_stack_unless_running(dir: &Path) -> Option<Vec<String>> {
+    let tid = dir.file_name().and_then(|n| n.to_str()?.parse().ok());
+    if tid.is_some_and(|t: u32| {
+        ENABLING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&t)
+    }) {
+        return None;
+    }
     if fs::read_to_string(dir.join("stat")).is_ok_and(|s| stat_state(&s) == "R") {
         return None;
     }
@@ -1289,6 +1315,16 @@ mod tests {
         assert!(trampoline_tasks(d.path()).iter().all(|t| t.tid != 301));
         // Sleeping again, it is read.
         fs::write(w.join("stat"), "301 (app-worker) S 1 300 300 0").unwrap();
+        assert!(trampoline_tasks(d.path()).iter().any(|t| t.tid == 301));
+        // Asleep, but inside klp_enable_patch: not read by either scan until it returns.
+        in_enable(301, true);
+        assert!(trampoline_tasks(d.path()).iter().all(|t| t.tid != 301));
+        assert!(
+            scan(d.path(), true)
+                .iter()
+                .all(|t| t.tid != 301 || t.stack.is_none())
+        );
+        in_enable(301, false);
         assert!(trampoline_tasks(d.path()).iter().any(|t| t.tid == 301));
     }
 
