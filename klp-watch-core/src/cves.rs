@@ -138,6 +138,57 @@ pub fn parse_map(text: &str, source: &str) -> Result<Vec<Claim>, String> {
         .collect())
 }
 
+/// The version of a changelog entry as a module name spells it: `* DATE AUTHOR [1-2.el9]` or `... - 1-2.el9` gives
+/// `1_2`. The distribution's suffix, from the first dot after the release number, is dropped.
+fn entry_version(header: &str) -> Option<String> {
+    let word = header.split_whitespace().last()?;
+    let word = word.trim_start_matches('[').trim_end_matches(']');
+    let (version, release) = word.rsplit_once('-')?;
+    let release = release.split('.').next()?;
+    let ok = |s: &str| !s.is_empty() && s.starts_with(|c: char| c.is_ascii_digit());
+    (ok(version) && ok(release))
+        .then(|| module_name(&format!("{version}_{release}").replace('.', "_")))
+}
+
+/// What a package's changelog says: first the claim for the module the package installs, with every CVE in it, then
+/// one for each earlier version of that module. An upgrade can leave the earlier version running, and by then its own
+/// package is gone; the changelog, newest entry first, still says what each version fixed. The earlier versions are
+/// found only when the module's name ends in the version of an entry, as on RHEL.
+pub fn changelog_claims(module: &str, package: &str, log: &str) -> Vec<Claim> {
+    let mut entries: Vec<(Option<String>, BTreeSet<String>)> = Vec::new();
+    for line in log.lines() {
+        if let Some(header) = line.strip_prefix("* ") {
+            entries.push((entry_version(header), BTreeSet::new()));
+        } else if let Some((_, cves)) = entries.last_mut() {
+            cves.extend(ids(line));
+        }
+    }
+    let mut out = vec![Claim {
+        module: module.to_string(),
+        source: format!("changelog of {package}"),
+        cves: ids(log),
+    }];
+    let Some((at, stem)) = entries.iter().enumerate().find_map(|(i, (v, _))| {
+        let stem = module.strip_suffix(v.as_deref()?)?;
+        stem.ends_with('_').then_some((i, stem))
+    }) else {
+        return out;
+    };
+    for (i, (version, _)) in entries.iter().enumerate().skip(at + 1) {
+        let Some(version) = version else { continue };
+        let cves: BTreeSet<String> = entries[i..].iter().flat_map(|(_, c)| c.clone()).collect();
+        let name = format!("{stem}{version}");
+        if !cves.is_empty() && out.iter().all(|c| c.module != name) {
+            out.push(Claim {
+                module: name,
+                source: format!("changelog of {package}, entries up to that version"),
+                cves,
+            });
+        }
+    }
+    out
+}
+
 /// Join the claims with the kernel's patches and the live patch modules it has loaded. Rows are sorted by CVE, then
 /// patch.
 pub fn join(
@@ -283,6 +334,65 @@ mod tests {
             parse_map("a CVE-0000-0001\nb CVE-0000-0001x\n", "f"),
             Err("line 2: not a CVE id: CVE-0000-0001x".into())
         );
+    }
+
+    const LOG: &str = "* Tue Dec 01 2026 A B <a@example.org> [1-3.el9_8]\n- x {CVE-0000-0003}\n\n\
+        * Tue Nov 03 2026 A B <a@example.org> [1-2.el9_8]\n- x {CVE-0000-0002}\n- y {CVE-0000-0004}\n\n\
+        * Mon Nov 02 2026 A B <a@example.org> [1-1.el9_8]\n- x {CVE-0000-0001}\n\n\
+        * Mon Nov 02 2026 A B <a@example.org> [0-0.el9]\n- Initial kpatch-patch\n";
+
+    #[test]
+    fn a_changelog_gives_each_version_its_own_cves() {
+        let c = changelog_claims("kpatch_5_1_1_3", "pkg-1-3", LOG);
+        let got: Vec<(&str, usize)> = c
+            .iter()
+            .map(|c| (c.module.as_str(), c.cves.len()))
+            .collect();
+        // 0-0 lists none and gets no claim.
+        assert_eq!(
+            got,
+            [
+                ("kpatch_5_1_1_3", 4),
+                ("kpatch_5_1_1_2", 3),
+                ("kpatch_5_1_1_1", 1)
+            ]
+        );
+        assert!(!c[1].cves.contains("CVE-0000-0003"));
+        // Version 1-3 was installed and withdrawn; 1-2 still runs, and its package is gone.
+        let r = join(
+            "k".into(),
+            0,
+            &c[..2],
+            &[patch("kpatch_5_1_1_2", Some(true), Some(false))],
+            &["kpatch_5_1_1_2".into()],
+        );
+        assert_eq!(r.not_in_force, ["CVE-0000-0003"]);
+        assert!(r.patches_without_cves.is_empty());
+    }
+
+    #[test]
+    fn a_changelog_without_matching_versions_gives_one_claim() {
+        // The module's name does not end in a version of the log, or only by accident (11_3 is not 1_3).
+        for m in ["livepatch_1_150600_2_63", "kpatch_5_11_3", "kpatch"] {
+            assert_eq!(changelog_claims(m, "p", LOG).len(), 1, "{m}");
+        }
+        let suse = "* Tue Dec 01 2026 a@example.org\n- fix CVE-0000-0001\n";
+        let c = changelog_claims("livepatch_1_150600_2_63", "p", suse);
+        assert_eq!((c.len(), c[0].cves.len()), (1, 1));
+        assert!(changelog_claims("m_1_2", "p", "")[0].cves.is_empty());
+    }
+
+    #[test]
+    fn entry_versions_are_spelled_as_in_module_names() {
+        let v = |h| entry_version(h);
+        assert_eq!(v("Tue Dec 01 2026 A <a@b> [1-3.el9_8]"), Some("1_3".into()));
+        assert_eq!(
+            v("Tue Dec 01 2026 A <a@b> - 1.2-10.fc45"),
+            Some("1_2_10".into())
+        );
+        assert_eq!(v("Tue Dec 01 2026 a-b@example.org"), None);
+        assert_eq!(v("Tue Dec 01 2026 A <a@b>"), None);
+        assert_eq!(v(""), None);
     }
 
     #[test]

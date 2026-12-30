@@ -37,15 +37,16 @@ fn module_dirs(release: &str) -> [PathBuf; 3] {
     ]
 }
 
-/// The installed live patch modules by kernel name, loaded or not.
-fn installed(release: &str) -> BTreeMap<String, PathBuf> {
-    let mut out = BTreeMap::new();
+/// The installed live patch modules by kernel name, loaded or not, each with every file that holds it. On RHEL the
+/// package owns the file in /usr/lib/kpatch, and `kpatch install` puts a copy that no package owns in /var/lib/kpatch.
+fn installed(release: &str) -> BTreeMap<String, Vec<PathBuf>> {
+    let mut out: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
     for dir in module_dirs(release) {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = e.path();
             let file = e.file_name().to_string_lossy().into_owned();
             if let Some((stem, _)) = file.split_once(".ko") {
-                out.entry(cves::module_name(stem)).or_insert(path);
+                out.entry(cves::module_name(stem)).or_default().push(path);
             }
         }
     }
@@ -63,16 +64,19 @@ fn rpm(args: &[&std::ffi::OsStr]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
 }
 
-/// The CVEs in the changelog of the package that owns `path`.
-fn rpm_claim(module: &str, path: &Path) -> Option<Claim> {
-    let owner = rpm(&["-qf".as_ref(), path.as_os_str()])?;
-    let package = owner.lines().next()?.trim().to_string();
-    let log = rpm(&["-q".as_ref(), "--changelog".as_ref(), package.as_ref()])?;
-    Some(Claim {
-        module: module.to_string(),
-        source: format!("changelog of {package}"),
-        cves: cves::ids(&log),
-    })
+/// The CVEs in the changelog of the package that owns one of `paths`, for the module and its earlier versions.
+fn rpm_claims(module: &str, paths: &[PathBuf]) -> Vec<Claim> {
+    let owner = paths
+        .iter()
+        .find_map(|p| rpm(&["-qf".as_ref(), p.as_os_str()]));
+    let Some(package) = owner.as_deref().and_then(|o| o.lines().next()) else {
+        return Vec::new();
+    };
+    let package = package.trim();
+    match rpm(&["-q".as_ref(), "--changelog".as_ref(), package.as_ref()]) {
+        Some(log) => cves::changelog_claims(module, package, &log),
+        None => Vec::new(),
+    }
 }
 
 pub fn run(args: &[String]) -> anyhow::Result<i32> {
@@ -91,22 +95,31 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         }
     }
     let kernel = crate::kernel_release();
-    // The modules first: a patch that is enabled between the two reads is then seen as it is, never as disabled.
-    let modules = status::livepatch_modules(Path::new("/sys/module"));
-    let patches = status::read_patches(Path::new(crate::SYSFS))
-        .map_err(|e| anyhow!(e))?
-        .unwrap_or_default();
     let mut claims = Vec::new();
     if let Some(path) = map {
         let text = std::fs::read_to_string(path).with_context(|| format!("read {path}"))?;
         claims = cves::parse_map(&text, path).map_err(|e| anyhow!("{path}: {e}"))?;
     }
+    let mut earlier = Vec::new();
     if use_rpm {
-        claims.extend(
-            installed(&kernel)
-                .iter()
-                .filter_map(|(m, path)| rpm_claim(m, path)),
-        );
+        for (m, paths) in installed(&kernel) {
+            let mut c = rpm_claims(&m, &paths).into_iter();
+            claims.extend(c.next());
+            earlier.extend(c);
+        }
+    }
+    // The kernel last, because rpm takes most of the time and the state should be as fresh as the answer. The modules
+    // before the patches: a patch that is enabled between the two reads is then seen as it is, never as disabled.
+    let modules = status::livepatch_modules(Path::new("/sys/module"));
+    let patches = status::read_patches(Path::new(crate::SYSFS))
+        .map_err(|e| anyhow!(e))?
+        .unwrap_or_default();
+    // An earlier version counts only while the kernel has it and no package or mapping speaks for it.
+    for c in earlier {
+        let here = modules.contains(&c.module) || patches.iter().any(|p| p.name == c.module);
+        if here && claims.iter().all(|k| k.module != c.module) {
+            claims.push(c);
+        }
     }
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)

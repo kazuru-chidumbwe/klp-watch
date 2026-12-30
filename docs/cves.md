@@ -38,8 +38,10 @@ A CVE that several patches list counts as in force when at least one of them is.
 ## Where the lists come from
 
 - **RPM packages.** For each patch module in `/var/lib/kpatch/RELEASE`, `/usr/lib/kpatch/RELEASE` and
-  `/lib/modules/RELEASE/livepatch`, the CVE ids in the changelog of the package that owns the file. `--no-rpm` turns
-  this off.
+  `/lib/modules/RELEASE/livepatch`, the CVE ids in the changelog of the package that owns the file. Where the changelog
+  gives each entry's version and the module's name ends in one, as on RHEL, klp-watch also knows what the earlier
+  versions fixed. This matters after an upgrade that was withdrawn: the earlier version still runs, and its own package
+  is gone. `--no-rpm` turns this source off.
 - **A mapping file** (`--map FILE`): on each line a module name, then its CVE ids, separated by spaces or commas; `#`
   starts a comment. Use it where no package lists them, such as Debian, Ubuntu, and patches you build yourself.
 

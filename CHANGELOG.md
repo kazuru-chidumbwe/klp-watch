@@ -6,6 +6,8 @@
   force: enabled, with its transition completed. The list is the packager's, from the changelogs of the RPM packages
   that installed the modules, or yours, from a mapping file; the state is the kernel's. It needs no root and no eBPF.
   Exit status 0 when every listed CVE has a patch in force, 1 when one has none, 3 when nothing lists any.
+  When an upgrade was withdrawn and the earlier version still runs, its CVEs are taken from the newer package's
+  changelog, up to that version.
   See `docs/cves.md`.
 - The eBPF programs are written in C (`klp-watch/src/bpf`) and built with clang and libbpf's headers. Building klp-watch
   no longer needs a nightly Rust toolchain, `rust-src` or bpf-linker. The programs, their maps and what they report are

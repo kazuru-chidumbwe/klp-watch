@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
 # `klp-watch cves` through one patch's life: not loaded, held in transition by a busy kworker, in force, disabled with
-# its module still loaded, unloaded, and replaced by a cumulative patch that does not list its CVE. At each step the command must give the state that
-# sysfs shows, and the exit status that goes with it. A miss means an operator is told that a fix is in force while
+# its module still loaded, unloaded, and replaced by a cumulative patch that does not list its CVE. At each step the
+# command must give the state that sysfs shows, and the exit status that goes with it. Then the list from an RPM
+# package, through a stand-in for rpm: as on RHEL, the package owns the module in /usr/lib/kpatch, and /var/lib/kpatch
+# has a copy that no package owns. A miss means an operator is told that a fix is in force while
 # tasks still run the old code. The ids and the mapping are made up.
 . "$(dirname "$0")/lib.sh"
 test_init
@@ -51,5 +53,33 @@ want replaced "$OLD" disabled 1
 grep -q "\"patches_without_cves\":\[\"$NEW\"\]" "$KLPW_WORK/cves-replaced.json" || fail "cves-replaced: $NEW is not listed as a patch without CVEs"
 disable_lp $NEW
 unload_mod $NEW
+unload_mod $OLD
+
+BIN=$KLPW_WORK/bin
+R=$(uname -r)
+mkdir -p "$BIN"
+cat > "$BIN/rpm" <<'EOF'
+#!/bin/sh
+case "$*" in
+"-qf /usr/lib/kpatch/"*) echo made-up-1-1 ;;
+"-q --changelog made-up-1-1") printf '* Tue Dec 01 2026 A <a@example.org> [1-1.x]\n- fix {CVE-0000-0004}\n' ;;
+*) echo "file is not owned by any package"; exit 1 ;;
+esac
+EOF
+chmod +x "$BIN/rpm"
+for d in /var/lib/kpatch /usr/lib/kpatch; do
+	[ ! -e "$d" ] || probe_skip "$d is already there"
+done
+trap 'rc=$?; rm -rf /var/lib/kpatch /usr/lib/kpatch; (exit $rc); cleanup' EXIT
+for d in /var/lib/kpatch /usr/lib/kpatch; do
+	mkdir -p "$d/$R" && : > "$d/$R/test-klp-livepatch.ko"
+done
+load_lp $OLD
+rc=0
+PATH=$BIN:$PATH "$KLPW_BIN" cves > "$KLPW_WORK/cves-rpm.txt" || rc=$?
+[ "$rc" = 0 ] || fail "cves-rpm: exit $rc, want 0"
+grep -qx "CVE-0000-0004  $OLD  in force (listed by changelog of made-up-1-1)" "$KLPW_WORK/cves-rpm.txt" ||
+	fail "cves-rpm: $(head -1 "$KLPW_WORK/cves-rpm.txt")"
+disable_lp $OLD
 unload_mod $OLD
 pass
