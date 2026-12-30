@@ -87,17 +87,21 @@ and what a BPF fexit or fmod_ret program does to transitions on x86-64 before Li
 
 ```text
 $ sudo klp-watch doctor
-klp-watch doctor: kernel 7.0.0-44-generic
+klp-watch doctor: kernel 6.8.0-147-generic
 
   ok    livepatch   /sys/kernel/livepatch present
   ok    lockdown    none
   ok    kprobes     perf kprobe PMU present
   info  tracefs     mounted at /sys/kernel/tracing
   info  btf         /sys/kernel/btf/vmlinux present (not needed by this version)
-  info  config      kernel configuration read from /boot/config-7.0.0-44-generic
+  info  config      kernel configuration read from /boot/config-6.8.0-147-generic
   ok    privileges  root
   ok    probes      9 of 9 attached
+  ok    hold-reason from the kernel (klp_check_and_switch_task; task_struct.pid at byte 2488)
   ok    tasks       patch_state readable for every task
+
+Known quirks:
+  - with the frame-pointer unwinder, the stack of a task asleep in a function traced by a BPF fexit or fmod_ret program lacks that function's caller, so a transition can complete while the caller still runs code the patch replaces (changed in 6.19 by 402e44b31e9d, CONFIG_DYNAMIC_FTRACE_WITH_JMP)
 
 Modes:
   eBPF agent        yes  all required probes attached
@@ -107,8 +111,8 @@ Modes:
 Recommended: klp-watch agent
 ```
 
-With lockdown raised to confidentiality on the same guest, every probe fails in `perf_event_open`, the lockdown and
-probes checks fail, and doctor recommends `klp-watch agent --no-ebpf`.
+With lockdown raised to confidentiality on an Ubuntu 26.04 guest, every probe fails in `perf_event_open`, the lockdown
+and probes checks fail, and doctor recommends `klp-watch agent --no-ebpf`.
 
 `--json` prints one object (`"schema": 1`) with the checks, every probe, the quirks, the modes and `recommended`
 (`ebpf-agent`, `no-ebpf-agent` or `none`); `--no-attach` looks the probes up even as root. Exit status: 0 the eBPF
@@ -273,30 +277,31 @@ Leave it running and load or disable a livepatch in another terminal. Stop it wi
 | `--stacks` | off | add each blocking task's kernel stack |
 
 Every line is a JSON object with an `event` field. `livepatch-sample` loaded and settled on Ubuntu 24.04
-(6.8.0-147-generic), from a `scripts/smoke.sh` run with the nine `probe` lines left out:
+(6.8.0-147-generic), from a `scripts/smoke.sh` run with the 13 `probe` lines left out:
 
 ```json
-{"event":"start","version":"0.1.0","kernel":"6.8.0-147-generic","wall_ns":1795889302210514703}
-{"event":"klp","function":"klp_enable_patch","ts_ns":2575605213309,"wall_ns":1795889302370739244,"pid":6339,"tid":6339,"comm":"insmod"}
-{"event":"klp","function":"klp_init_transition","ts_ns":2575605371567,"wall_ns":1795889302370897502,"pid":6339,"tid":6339,"comm":"insmod","target":"patched"}
-{"event":"sysfs","wall_ns":1795889302371273980,"patch":"livepatch_sample","present":true,"enabled":"0","transition":"1"}
-{"event":"klp","function":"klp_start_transition","ts_ns":2575612247495,"wall_ns":1795889302377773434,"pid":6339,"tid":6339,"comm":"insmod"}
-{"event":"klp","function":"klp_try_complete_transition","ts_ns":2575646352028,"wall_ns":1795889302411877945,"pid":6339,"tid":6339,"comm":"insmod"}
-{"event":"sysfs","wall_ns":1795889302411978385,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"1"}
-{"event":"klp","function":"klp_complete_transition","ts_ns":2575873887826,"wall_ns":1795889302639413759,"pid":6339,"tid":6339,"comm":"insmod"}
-{"event":"sysfs","wall_ns":1795889302639575753,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"0"}
-{"event":"klp","function":"klp_enable_patch","ts_ns":2575874046260,"wall_ns":1795889302639572195,"pid":6339,"tid":6339,"comm":"insmod","ret":0}
+{"event":"start","version":"0.5.0","kernel":"6.8.0-147-generic","wall_ns":1798640349564695266}
+{"event":"klp","function":"klp_enable_patch","ts_ns":17351582837,"wall_ns":1798640349607469919,"pid":1213,"tid":1213,"comm":"insmod","replace":false}
+{"event":"klp","function":"klp_init_transition","ts_ns":17351718700,"wall_ns":1798640349607605782,"pid":1213,"tid":1213,"comm":"insmod","target":"patched"}
+{"event":"sysfs","wall_ns":1798640349609236071,"patch":"livepatch_sample","present":true,"enabled":"0","transition":"1"}
+{"event":"klp","function":"klp_start_transition","ts_ns":17364588872,"wall_ns":1798640349620475960,"pid":1213,"tid":1213,"comm":"insmod"}
+{"event":"klp","function":"klp_try_complete_transition","ts_ns":17421524237,"wall_ns":1798640349677411325,"pid":1213,"tid":1213,"comm":"insmod"}
+{"event":"sysfs","wall_ns":1798640349907190350,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"1"}
+{"event":"klp","function":"klp_complete_transition","ts_ns":17723301737,"wall_ns":1798640349979188829,"pid":1213,"tid":1213,"comm":"insmod","checks":{"switched":172,"running":0,"unreliable":0,"sleeping":0,"other":0,"switches":{"check":170,"self":2,"exit":8,"forced":0}}}
+{"event":"transition","wall_ns":1798640349979188829,"target":"patched","result":"completed","duration_ns":371583037,"passes":1,"checks":{"switched":172,"running":0,"unreliable":0,"sleeping":0,"other":0,"switches":{"check":170,"self":2,"exit":8,"forced":0}}}
+{"event":"klp","function":"klp_enable_patch","ts_ns":17723493244,"wall_ns":1798640349979380336,"pid":1213,"tid":1213,"comm":"insmod","ret":0}
+{"event":"sysfs","wall_ns":1798640350078639113,"patch":"livepatch_sample","present":true,"enabled":"1","transition":"0"}
 ```
 
-Here every task switched on the first attempt, so `insmod` completed the transition itself, 262 ms after it started
-and before `klp_enable_patch` returned 0. Lines come out in the order klp-watch handles them, so a `sysfs` line can
-come before an event whose `wall_ns` is a few microseconds earlier. A transition held up by a sleeping kworker
-(`scripts/smoke-blocked.sh`, same kernel) reports the blocking thread with its stack, then an empty list once it is
-released:
+Here every task switched on the first attempt (`passes` is 1), so `insmod` completed the transition itself, 372 ms
+after it began and before `klp_enable_patch` returned 0. Lines come out in the order klp-watch handles them, so a
+`sysfs` line can come before an event whose `wall_ns` is a few microseconds earlier. A transition held up by a
+sleeping kworker (`scripts/smoke-blocked.sh`, same kernel) reports the blocking thread with its stack and the kernel's
+reason (`hold`), then an empty list once it is released:
 
 ```json
-{"event":"blocked","wall_ns":1795889312109587736,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":2999,"tasks":[{"pid":4777,"tid":4777,"comm":"kworker/0:0+events","patch_state":0,"wchan":"msleep","stack":["msleep+0x2d/0x50","busymod_work_func+0x35/0x70 [test_klp_callbacks_busy]","process_one_work+0x184/0x3a0","worker_thread+0x18b/0x330","kthread+0xef/0x120","ret_from_fork+0x44/0x70","ret_from_fork_asm+0x1b/0x30"]}]}
-{"event":"blocked","wall_ns":1795889315091651490,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":0,"tasks":[]}
+{"event":"blocked","wall_ns":1798640358394218088,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":2000,"tasks":[{"pid":63,"tid":63,"comm":"kworker/3:1+events","patch_state":0,"wchan":"msleep","stack":["msleep+0x2d/0x50","busymod_work_func+0x35/0x70 [test_klp_callbacks_busy]","process_one_work+0x184/0x3a0","worker_thread+0x18b/0x330","kthread+0xef/0x120","ret_from_fork+0x44/0x70","ret_from_fork_asm+0x1b/0x30"],"run_state":"D","hold":{"reason":"sleeping_in","function":"busymod_work_func","source":"kernel"}}]}
+{"event":"blocked","wall_ns":1798640362447994588,"patch":"test_klp_callbacks_demo","target":"patched","transition_ms":0,"tasks":[]}
 ```
 
 | Event | When | Fields |
