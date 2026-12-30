@@ -18,8 +18,7 @@
   is on that thread's stack for the whole call, and the thread sleeps and wakes in it. Since 0.4.3 the stack was read
   only when the thread's state was not running, but it could start running between the two reads, which trips the
   kernel warning in `rethook_find_ret_addr` (Linux 5.17 to 6.x and RHEL 9's 5.14, whose kernel carries the same code)
-  and panics a host with `panic_on_warn` set. Seen once in 50 boots with a vendor patch on Ubuntu 24.04, whose enable
-  took half a second. The probe events that wait are now read before any stack is. A thread caught in the same instant
+  and panics a host with `panic_on_warn` set. Seen once, with a patch whose enable took half a second. The probe events that wait are now read before any stack is. A thread caught in the same instant
   inside another function with a return probe can still trip the warning. klp-watch's two others are on functions that
   handle one task and do not sleep; another tool may probe one that does.
 - A container image of the release binary: `scripts/build-container.sh` makes it from the release tarball, so it runs the
