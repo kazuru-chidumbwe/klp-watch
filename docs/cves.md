@@ -29,8 +29,8 @@ $ echo $?
 | `in force` | enabled, no transition running |
 | `applying, not in force yet` | enabled, some tasks still run the old code |
 | `being withdrawn` | disabled, some tasks still run the patched code |
-| `loaded but disabled` | disabled, no transition running |
-| `not loaded` | no such patch in the kernel |
+| `loaded but disabled` | the patch was disabled or replaced, and its module is still loaded |
+| `not loaded` | neither the patch nor its module is in the kernel |
 | `unknown` | the patch was there but its state could not be read |
 
 A CVE that several patches list counts as in force when at least one of them is.

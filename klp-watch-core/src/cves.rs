@@ -20,17 +20,19 @@ pub enum State {
     Applying,
     /// Being disabled, with that transition still running.
     Withdrawing,
-    /// Loaded, but disabled: tasks run the old code.
+    /// The module is loaded, but its patch is disabled: tasks run the old code. The kernel removes a disabled patch
+    /// from sysfs, so this is most often a loaded live patch module that has no patch there.
     Disabled,
-    /// Installed or listed, but the kernel has no such patch.
+    /// Installed or listed, but neither the patch nor its module is in the kernel.
     NotLoaded,
     /// The kernel has the patch, but its flags could not be read.
     Unknown,
 }
 
 impl State {
-    pub fn of(patch: Option<&Patch>) -> State {
+    pub fn of(patch: Option<&Patch>, module_loaded: bool) -> State {
         match patch.map(|p| (p.enabled, p.transition)) {
+            None if module_loaded => State::Disabled,
             None => State::NotLoaded,
             Some((Some(true), Some(false))) => State::InForce,
             Some((Some(true), Some(true))) => State::Applying,
@@ -136,12 +138,22 @@ pub fn parse_map(text: &str, source: &str) -> Result<Vec<Claim>, String> {
         .collect())
 }
 
-/// Join the claims with the kernel's patches. Rows are sorted by CVE, then patch.
-pub fn join(kernel: String, time: u64, claims: &[Claim], patches: &[Patch]) -> Report {
+/// Join the claims with the kernel's patches and the live patch modules it has loaded. Rows are sorted by CVE, then
+/// patch.
+pub fn join(
+    kernel: String,
+    time: u64,
+    claims: &[Claim],
+    patches: &[Patch],
+    modules: &[String],
+) -> Report {
     let mut rows: Vec<Row> = claims
         .iter()
         .flat_map(|c| {
-            let state = State::of(patches.iter().find(|p| p.name == c.module));
+            let state = State::of(
+                patches.iter().find(|p| p.name == c.module),
+                modules.contains(&c.module),
+            );
             c.cves.iter().map(move |cve| Row {
                 cve: cve.clone(),
                 patch: c.module.clone(),
@@ -236,14 +248,16 @@ mod tests {
 
     #[test]
     fn states_follow_the_kernels_two_flags() {
-        let s = |e, t| State::of(Some(&patch("p", e, t)));
+        let s = |e, t| State::of(Some(&patch("p", e, t)), true);
         assert_eq!(s(Some(true), Some(false)), State::InForce);
         assert_eq!(s(Some(true), Some(true)), State::Applying);
         assert_eq!(s(Some(false), Some(true)), State::Withdrawing);
         assert_eq!(s(Some(false), Some(false)), State::Disabled);
         assert_eq!(s(None, Some(false)), State::Unknown);
         assert_eq!(s(Some(true), None), State::Unknown);
-        assert_eq!(State::of(None), State::NotLoaded);
+        assert_eq!(State::of(None, false), State::NotLoaded);
+        // A disabled patch leaves sysfs while its module stays loaded.
+        assert_eq!(State::of(None, true), State::Disabled);
     }
 
     #[test]
@@ -290,6 +304,7 @@ mod tests {
                 patch("new", on, off),
                 patch("other", on, off),
             ],
+            &["old".into(), "new".into(), "other".into()],
         );
         assert_eq!(r.not_in_force, ["CVE-0000-0002", "CVE-0000-0003"]);
         assert_eq!(r.patches_without_cves, ["other"]);
@@ -299,11 +314,14 @@ mod tests {
                 .contains("1 of 3 listed CVEs have a patch in force.")
         );
         // The same patch while its transition runs.
-        let r = join("k".into(), 0, &claims[1..2], &[patch("new", on, on)]);
+        let r = join("k".into(), 0, &claims[1..2], &[patch("new", on, on)], &[]);
         assert_eq!((r.rows[0].state, r.exit_code()), (State::Applying, 1));
-        let r = join("k".into(), 0, &claims[1..2], &[patch("new", on, off)]);
+        let r = join("k".into(), 0, &claims[1..2], &[patch("new", on, off)], &[]);
         assert_eq!(r.exit_code(), 0);
-        assert_eq!(join("k".into(), 0, &[], &[]).exit_code(), 3);
+        // Withdrawn, with its module left behind.
+        let r = join("k".into(), 0, &claims[1..2], &[], &["new".into()]);
+        assert_eq!((r.rows[0].state, r.exit_code()), (State::Disabled, 1));
+        assert_eq!(join("k".into(), 0, &[], &[], &[]).exit_code(), 3);
         assert!(!r.text().to_lowercase().contains("fixed"));
     }
 }

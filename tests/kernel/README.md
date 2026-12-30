@@ -95,7 +95,7 @@ a live patch whose target function does not exist, so `klp_enable_patch()` fails
 | `test-blocked` | a transition held by a busy kworker, then released |
 | `test-reverse` | a patching transition reversed half way by disabling the patch |
 | `test-atomic-replace` | a cumulative patch replaces an earlier one |
-| `test-cves` | `klp-watch cves` through a patch's life, with a made-up mapping: not loaded, applying while a busy kworker holds it, in force, and gone after a disable or a cumulative replacement; the state and the exit status at each step |
+| `test-cves` | `klp-watch cves` through a patch's life, with a made-up mapping: not loaded, applying while a busy kworker holds it, in force, disabled or replaced with its module still loaded, and unloaded; the state and the exit status at each step |
 | `test-replaced` | a cumulative patch replaces one that changes a function it does not: `status --json` lists the old patch's function entries, and the agent prints one `replaced` line naming the old patch and the function returned to its original code: with eBPF on every kernel (the enable's `klp` line carries `replace: true`), without it only where sysfs has `replace` (Linux 6.11 and later), and none elsewhere |
 | `test-enable-fails` | a patch whose pre-patch callback fails, so the kernel cancels it |
 | `test-start-mid-transition` | klp-watch started while a transition is already held |

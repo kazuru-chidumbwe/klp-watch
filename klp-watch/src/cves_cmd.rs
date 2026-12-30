@@ -91,6 +91,8 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         }
     }
     let kernel = crate::kernel_release();
+    // The modules first: a patch that is enabled between the two reads is then seen as it is, never as disabled.
+    let modules = status::livepatch_modules(Path::new("/sys/module"));
     let patches = status::read_patches(Path::new(crate::SYSFS))
         .map_err(|e| anyhow!(e))?
         .unwrap_or_default();
@@ -110,7 +112,7 @@ pub fn run(args: &[String]) -> anyhow::Result<i32> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let r = cves::join(kernel, time, &claims, &patches);
+    let r = cves::join(kernel, time, &claims, &patches, &modules);
     if json {
         println!("{}", r.json());
     } else {

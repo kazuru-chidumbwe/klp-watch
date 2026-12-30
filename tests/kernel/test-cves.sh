@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# `klp-watch cves` through one patch's life: not loaded, held in transition by a busy kworker, in force, disabled,
-# and replaced by a cumulative patch that does not list its CVE. At each step the command must give the state that
+# `klp-watch cves` through one patch's life: not loaded, held in transition by a busy kworker, in force, disabled with
+# its module still loaded, unloaded, and replaced by a cumulative patch that does not list its CVE. At each step the command must give the state that
 # sysfs shows, and the exit status that goes with it. A miss means an operator is told that a fix is in force while
 # tasks still run the old code. The ids and the mapping are made up.
 . "$(dirname "$0")/lib.sh"
@@ -38,6 +38,7 @@ want settled "$P" in-force 1   # 1: the other patch in the mapping is not loaded
 load_lp $OLD
 want both "$OLD" in-force 0
 disable_lp $OLD
+want disabled "$OLD" disabled 1
 unload_mod $OLD
 want withdrawn "$OLD" not-loaded 1
 disable_lp $P
@@ -46,7 +47,7 @@ unload_mod $BUSY
 load_lp $OLD
 load_lp $NEW replace=1
 loop_until 30 lp_gone $OLD || fail "setup: $OLD still in sysfs after the replace"
-want replaced "$OLD" not-loaded 1
+want replaced "$OLD" disabled 1
 grep -q "\"patches_without_cves\":\[\"$NEW\"\]" "$KLPW_WORK/cves-replaced.json" || fail "cves-replaced: $NEW is not listed as a patch without CVEs"
 disable_lp $NEW
 unload_mod $NEW
