@@ -203,3 +203,40 @@ As at 0.4.2: one hour idle and one hour with 12 enable and disable cycles and th
 On Ubuntu 24.04 with a transition held and a status round every second, the agent used 1.82% of one CPU with no extra
 threads and 10.73% with 64,000 in eBPF mode (1.87% and 10.60% polling), and at most 3,636 kB of memory (2,344 kB
 polling).
+
+## v0.5.0 (candidate, commit 91df06c)
+
+The binary (sha256 prefix 65f7d21ffaaa00ee) from the release tarball, in throwaway KVM guests, 30 Dec 2026.
+
+### Kernel test suite, one round
+
+`tests/kernel/run-tests.sh`, 24 tests in both modes, once on each kernel. No test failed. `test-reverse` fails as
+expected with eBPF on Ubuntu 22.04, Ubuntu 26.04, Debian 12 and Debian 13, as at 0.4.6. `test-two-builds` runs this
+build, whose eBPF programs are in C, and the 0.4.6 release binary, whose programs are in Rust, on the same transitions.
+Every kernel event was equal in every field but its times, and both named the same task and function for the held
+transition.
+
+| Distribution | Kernel | Passed | Expected failures | Declared skips | Equal kernel events, C and Rust |
+| --- | --- | --- | --- | --- | --- |
+| Ubuntu 22.04 | 5.15.0-208 | 40 | 1 | 7 | 347 of 347 |
+| Ubuntu 24.04 | 6.8.0-155 | 41 | 0 | 7 | 295 of 295 |
+| Ubuntu 26.04 | 7.0.0-48 | 40 | 1 | 7 | 296 of 296 |
+| Debian 12 | 6.1.0-59 | 40 | 1 | 7 | 349 of 349 |
+| Debian 13 | 6.12.122 | 40 | 1 | 7 | 295 of 295 |
+| Rocky Linux 9 | 5.14.0-741.22.1 | 41 | 0 | 7 | 296 of 296 |
+| openSUSE Leap 15.6 | 6.4.0-150600.23.103 | 41 | 0 | 7 | 295 of 295 |
+
+The build before this one passed the same suite. There, two errors planted in the C programs, a wrong verdict and a
+wrong source of a switch, were both caught by `test-two-builds`.
+
+### CVE view
+
+`klp-watch cves` on openSUSE Leap 15.6 with SUSE's public live patch for 6.4.0-150600.20: it reported the patch in
+force, then loaded but disabled, then not loaded, as sysfs and the module list showed, and said that no source lists a
+CVE for it, because the package's changelog names none. Reading CVE ids from a changelog was tested with a package made
+for the test. A vendor package that lists CVEs has not been tested yet.
+
+### Container image
+
+Beside the native binary on Debian 13 with podman, six held transitions: 91 of 91 kernel events equal, and the holder
+and its function equal in all six. See `docs/container.md` for what the default AppArmor profile hides.
