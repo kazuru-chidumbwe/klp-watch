@@ -17,8 +17,9 @@ The commands:
 | `klp-watch cves` | the CVEs the live patches on this host are said to fix, and whether each patch is in force; see [`docs/cves.md`](docs/cves.md) | no root, no eBPF |
 
 Install: one statically linked x86_64 binary with its man page and systemd units, the same on every distribution;
-see [`docs/install.md`](docs/install.md). It also runs as a container: [`docs/container.md`](docs/container.md). Prometheus alert rules, a Grafana dashboard, Wazuh rules and a logrotate
-file are in [`contrib/`](contrib). To build from source, see [Build](#build).
+see [`docs/install.md`](docs/install.md). It also runs as a container: [`docs/container.md`](docs/container.md).
+Prometheus alert rules, a Grafana dashboard, Wazuh rules and a logrotate file are in [`contrib/`](contrib). To build
+from source, see [Build](#build).
 
 User space is written in Rust with [Aya](https://aya-rs.dev), the eBPF programs in C with libbpf's headers.
 
@@ -47,9 +48,9 @@ is not allowed) polls sysfs and `/proc` instead. What each setup sees:
 eBPF adds the events that leave no trace in sysfs, and exact timing without polling. The programs only read
 arguments and return values of thirteen probes on ten live patch functions, in the two on
 `klp_check_and_switch_task` a task's thread id and the name of the function it sleeps in, and in the two on
-`klp_update_patch_state` a task's patch state; they never change kernel
-state, and the kernel verifies them before they run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; everything in
-the first three rows still works there. `klp-watch doctor` says which applies on a host.
+`klp_update_patch_state` a task's patch state; they never change kernel state, and the kernel verifies them before they
+run. Kernel lockdown in confidentiality mode, or a policy against eBPF, rules them out; `status` and
+`agent --no-ebpf` still work there, as the table shows. `klp-watch doctor` says which applies on a host.
 
 ## Known limits
 
