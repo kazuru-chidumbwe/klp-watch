@@ -204,13 +204,13 @@ On Ubuntu 24.04 with a transition held and a status round every second, the agen
 threads and 10.73% with 64,000 in eBPF mode (1.87% and 10.60% polling), and at most 3,636 kB of memory (2,344 kB
 polling).
 
-## v0.5.0 (candidate, commit 91df06c)
+## v0.5.0 (candidate, commit f4eebe9)
 
-The binary (sha256 prefix 65f7d21ffaaa00ee) from the release tarball, in throwaway KVM guests, 30 Dec 2026.
+The binary (sha256 prefix d7f5ec738b0fd740) from the release tarball, in throwaway KVM guests, 30 Dec 2026.
 
 ### Kernel test suite, one round
 
-`tests/kernel/run-tests.sh`, 24 tests in both modes, once on each kernel. No test failed. `test-reverse` fails as
+`tests/kernel/run-tests.sh`, 25 tests in both modes, once on each kernel. No test failed. `test-reverse` fails as
 expected with eBPF on Ubuntu 22.04, Ubuntu 26.04, Debian 12 and Debian 13, as at 0.4.6. `test-two-builds` runs this
 build, whose eBPF programs are in C, and the 0.4.6 release binary, whose programs are in Rust, on the same transitions.
 Every kernel event was equal in every field but its times, and both named the same task and function for the held
@@ -218,15 +218,18 @@ transition.
 
 | Distribution | Kernel | Passed | Expected failures | Declared skips | Equal kernel events, C and Rust |
 | --- | --- | --- | --- | --- | --- |
-| Ubuntu 22.04 | 5.15.0-208 | 40 | 1 | 7 | 347 of 347 |
-| Ubuntu 24.04 | 6.8.0-155 | 41 | 0 | 7 | 295 of 295 |
-| Ubuntu 26.04 | 7.0.0-48 | 40 | 1 | 7 | 296 of 296 |
-| Debian 12 | 6.1.0-59 | 40 | 1 | 7 | 349 of 349 |
-| Debian 13 | 6.12.122 | 40 | 1 | 7 | 295 of 295 |
-| Rocky Linux 9 | 5.14.0-741.22.1 | 41 | 0 | 7 | 296 of 296 |
-| openSUSE Leap 15.6 | 6.4.0-150600.23.103 | 41 | 0 | 7 | 295 of 295 |
+| Ubuntu 22.04 | 5.15.0-208 | 41 | 1 | 8 | 348 of 348 |
+| Ubuntu 24.04 | 6.8.0-155 | 42 | 0 | 8 | 295 of 295 |
+| Ubuntu 26.04 | 7.0.0-48 | 41 | 1 | 8 | 298 of 298 |
+| Debian 12 | 6.1.0-59 | 41 | 1 | 8 | 351 of 351 |
+| Debian 13 | 6.12.122 | 41 | 1 | 8 | 296 of 296 |
+| Rocky Linux 9 | 5.14.0-741.22.1 | 42 | 0 | 8 | 295 of 295 |
+| openSUSE Leap 15.6 | 6.4.0-150600.23.103 | 42 | 0 | 8 | 296 of 296 |
 
-The build before this one passed the same suite. There, two errors planted in the C programs, a wrong verdict and a
+`test-enable-stack` is new. The build before this one fails it on Ubuntu 24.04 and Rocky Linux 9, because klp-watch read the
+stack of the thread that was enabling a patch and the kernel warned; this build passes it on all seven kernels.
+
+In an earlier build of 0.5.0, two errors planted in the C programs, a wrong verdict and a
 wrong source of a switch, were both caught by `test-two-builds`.
 
 ### CVE view
@@ -238,5 +241,7 @@ for the test. A vendor package that lists CVEs has not been tested yet.
 
 ### Container image
 
-Beside the native binary on Debian 13 with podman, six held transitions: 91 of 91 kernel events equal, and the holder
-and its function equal in all six. See `docs/container.md` for what the default AppArmor profile hides.
+Beside the native binary on Debian 13 with podman, six held transitions: 94 of 94 kernel events equal, and the holder
+and its function equal in all six. In one of them the image also listed 41 tasks under the old target, 89 ms after the
+start of the disable that followed: the known limit in `CHANGELOG.md`. See `docs/container.md` for what the default
+AppArmor profile hides.

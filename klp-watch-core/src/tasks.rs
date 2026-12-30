@@ -276,7 +276,7 @@ pub fn in_enable(tid: u32, inside: bool) {
 
 /// The stack of the thread in `dir` (/proc/<pid>/task/<tid>), unless the thread is running or inside
 /// `klp_enable_patch` ([`in_enable`]). Reading a running task's stack while it is inside a function with a return probe
-/// trips a kernel warning on Linux 5.17 to 6.x (`rethook_find_ret_addr`), and a host with `panic_on_warn` set panics;
+/// trips a warning in `rethook_find_ret_addr` (Linux 5.17 to 6.x, RHEL 9's 5.14) and panics a host with `panic_on_warn`;
 /// the unwind of a running task is not reliable anyway. The state is read just before the stack, so a task in another
 /// function with a return probe that starts running between the two reads can still be read.
 fn read_stack_unless_running(dir: &Path) -> Option<Vec<String>> {
