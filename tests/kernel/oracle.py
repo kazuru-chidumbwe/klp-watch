@@ -442,6 +442,16 @@ KERNEL_REASON = {"is running": "running", "has an unreliable stack": "unreliable
 HOLD_REASONS = ("running", "sleeping_in", "unreliable_stack", "unknown")
 
 
+# lib.sh logs this once klp-watch watches.
+WATCHING = "klpw-test: klp-watch is watching"
+
+
+def since_watching(kmsg):
+    """The kernel log from the first moment klp-watch surely watched; all of it when the test logged no such line."""
+    at = [i for i, r in enumerate(kmsg) if r[3].startswith(WATCHING)]
+    return kmsg[at[0]:] if at else kmsg
+
+
 def kernel_verdicts(kmsg):
     """Every (reason, function) the kernel logged for each pid when it could not switch it."""
     out = {}
@@ -479,14 +489,15 @@ def check_holds(kmsg, named, mode, holders, function, kernel_source):
                                   f"{sorted(holders)}: {[t['hold'] for t in on_fn]}")
     if kernel_source:
         # klp-watch started during a transition infers a reason until the kernel's next attempt on the task. For a
-        # task the kernel logged, a later report must carry the kernel's reason. A task the kernel never logged
-        # switched on its own first, so nothing can confirm it.
+        # task the kernel logged while klp-watch watched, a later report must carry the kernel's reason. A task it
+        # never logged, or only in a pass before klp-watch started, switched first, so nothing can confirm it.
+        seen = kernel_verdicts(since_watching(kmsg))
         last = {}
         for i, r in enumerate(named):
             for t in r["tasks"]:
                 last.setdefault(t["tid"], {})[t["hold"]["source"]] = i
         unconfirmed = sorted(tid for tid, s in last.items()
-                             if tid in verdicts and "inferred" in s and s.get("kernel", -1) < s["inferred"])
+                             if tid in seen and "inferred" in s and s.get("kernel", -1) < s["inferred"])
         if unconfirmed:
             raise Fail("hold-confirmed", f"tasks {unconfirmed}: an inferred reason no later report confirmed "
                                          f"with the kernel's")
@@ -979,16 +990,25 @@ def k2_cases():
               ("holds: unknown reason word", holds([task(40, "stuck")]), "hold-shape")]
 
     # Started during the transition: one report per list, in order.
-    def series(*reports):
-        return lambda: check_holds(hk, [{"event": "blocked", "patch": p, "tasks": ts} for ts in reports], "ebpf",
+    def series(*reports, log=hk):
+        return lambda: check_holds(log, [{"event": "blocked", "patch": p, "tasks": ts} for ts in reports], "ebpf",
                                    {40}, fn, True)
+    # The kernel refused task 41 in its first pass, klp-watch started, and task 41 switched in the next one (Debian 12
+    # nightly, 26 Dec 2026); or the kernel refused it again, and then klp-watch must say so.
+    t41 = (0, 0, 0, "livepatch: klp_try_switch_task: kworker/3:2:41 is running")
+    started = [t41, (0, 0, 0, WATCHING)] + hk
+    inf41 = task(41, "unknown", source="inferred")
     inf = task(40, "unknown", source="inferred")
     ker = task(40, "sleeping_in", fn)
     cases += [("holds: inferred, then the kernel's", series([inf], [ker]), None),
               ("holds: kernel's, inferred, kernel's again", series([ker], [inf], [ker]), None),
               ("holds: inferred after the kernel's, never confirmed", series([ker], [inf]), "hold-confirmed"),
               ("holds: inferred for a task the kernel never logged",
-               series([ker, task(41, "unknown", source="inferred")]), None)]
+               series([ker, inf41]), None),
+              ("holds: inferred, logged by the kernel only before klp-watch watched",
+               series([inf41, inf], [ker], log=started), None),
+              ("holds: inferred, logged again while klp-watch watched",
+               series([inf41, inf], [ker], log=started + [t41]), "hold-confirmed")]
     return cases
 
 

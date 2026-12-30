@@ -179,6 +179,8 @@ watch_start() {
 	loop_until 10 grep -q '"event":"start"' "$out" || fail "setup: klp-watch printed no start line"
 	# The probes are attached before the start line; the first sysfs reading follows it.
 	sleep 0.3
+	# What the kernel logged before this line klp-watch may not have seen (oracle.py, check_holds).
+	log "klp-watch is watching"
 }
 # watch_stop: SIGTERM and wait; klp-watch must exit 0 and end with its stop line.
 watch_stop() {
