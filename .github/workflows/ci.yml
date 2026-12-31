@@ -168,7 +168,7 @@ jobs:
       - name: Install clang, libbpf's headers, musl-tools and nfpm
         run: scripts/ci-install-tools.sh
       # Outside the work tree: release.sh refuses a tree with untracked files.
-      - run: scripts/release.sh "$RUNNER_TEMP/dist"
+      - run: scripts/release-in-container.sh "$RUNNER_TEMP/dist"
       - run: scripts/package.sh "$RUNNER_TEMP"/dist/klp-watch-*-x86_64-linux.tar.gz "$RUNNER_TEMP/dist"
       - name: Install, run and remove in six distributions
         run: |
